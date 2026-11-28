@@ -77,6 +77,31 @@
   };
   function palavra(cor, i) { return PALAVRAS[cor][i === 0 ? 'hoje' : 'outro']; }
 
+  /* O MOSTRADOR da marca: `n` pontos num semicírculo (o caminho do sol), acesos
+     até à nota, e o sol pousado na nota. Os pontos que ficam debaixo do sol não
+     se desenham. As cores vêm do CSS (.d-on, .d-off, .d-sol), que sabe o tema e
+     o veredicto. Sem nota, o arco fica apagado e não há sol. */
+  function mostradorSVG(nota, n, rp, rs, classe) {
+    var r = 40, cy = 50, s = '';
+    var k = nota == null ? -1 : nota / 100 * (n - 1);
+    var xs = null, ys = null;
+    if (k >= 0) {
+      var a0 = Math.PI * (1 - k / (n - 1));
+      xs = 50 + r * Math.cos(a0); ys = cy - r * Math.sin(a0);
+    }
+    for (var i = 0; i < n; i++) {
+      var a = Math.PI * (1 - i / (n - 1));
+      var x = 50 + r * Math.cos(a), y = cy - r * Math.sin(a);
+      if (xs != null && Math.hypot(x - xs, y - ys) < rs + rp * 1.4) continue;
+      s += '<circle class="' + (i <= k ? 'd-on' : 'd-off') + '" cx="' + x.toFixed(2) +
+           '" cy="' + y.toFixed(2) + '" r="' + rp + '"/>';
+    }
+    if (xs != null) {
+      s += '<circle class="d-sol" cx="' + xs.toFixed(2) + '" cy="' + ys.toFixed(2) + '" r="' + rs + '"/>';
+    }
+    return '<svg' + (classe ? ' class="' + classe + '"' : '') + ' viewBox="0 0 100 56" focusable="false">' + s + '</svg>';
+  }
+
   var ICONES_FACTOR = {
     ceu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.5 1.5M17.6 17.6l1.5 1.5M4.9 19.1l1.5-1.5M17.6 6.4l1.5-1.5"/></svg>',
     vento: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 8h11a3 3 0 1 0-3-3M3 16h14a3 3 0 1 1-3 3M3 12h7"/></svg>',
@@ -633,7 +658,7 @@
         ' aria-label="' + esc(nomeDiaLongo(d.dia, i) + ', ' + pal.toLowerCase() +
           (v.nota == null ? '' : ', nota ' + v.nota + ' em 100')) + '">' +
         '<span class="dia__nome" aria-hidden="true">' + esc(nomeDiaLongo(d.dia, i)) + '</span>' +
-        '<span class="dia__bolha" aria-hidden="true">' + ICONES[v.cor] + '</span>' +
+        '<span class="dia__bolha" aria-hidden="true">' + mostradorSVG(v.nota, 11, 4.2, 9.5) + '</span>' +
         /* Onde não há nota há PALAVRAS. Nunca um «✕», que se lê como avaria ou
            como «fechado», e nunca como «não vale a pena». */
         (v.nota == null ? '' : '<span class="dia__nota" aria-hidden="true">' + v.nota + '</span>') +
@@ -720,6 +745,15 @@
     /* «Previsão a 5 dias — ainda pode mudar» saiu: quem escolhe o quinto
        cartão de uma tira de seis já sabe que está a olhar para uma previsão. */
     el('v-dia').textContent = nomeDiaLongo(d.dia, diaEscolhido);
+
+    /* O mostrador do dia: a nota do dia (a média das duas partes) e a palavra
+       do dia, as mesmas que o separador do dia diz em voz alta. */
+    var dial = el('v-dial');
+    if (dial) {
+      dial.innerHTML = '<span class="dial__caixa">' + mostradorSVG(v.nota, 25, 2.2, 6.2, 'dial__arco') +
+        '<span class="dial__nota">' + (v.nota == null ? '–' : v.nota) + '</span></span>' +
+        '<span class="dial__palavra">' + esc(palavraDoDia(diaEscolhido)) + '</span>';
+    }
 
     desenharPartes(a);
     desenharMare(d);

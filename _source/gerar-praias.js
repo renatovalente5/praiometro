@@ -96,7 +96,8 @@ function pagina({ titulo, descricao, url, migalhas, corpo, ld }) {
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>${esc(titulo)}</title>
   <meta name="description" content="${esc(descricao)}" />
-  <meta name="theme-color" content="#0891b2" />
+  <meta name="theme-color" content="#f3f7fa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#061620" media="(prefers-color-scheme: dark)" />
   <meta name="color-scheme" content="light dark" />
 
   <link rel="canonical" href="${url}" />
@@ -110,7 +111,7 @@ function pagina({ titulo, descricao, url, migalhas, corpo, ld }) {
   <meta property="og:image" content="https://praiometro.pt/assets/img/og.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Praiómetro — semáforo verde, amarelo e vermelho para saber se vale a pena ir à praia." />
+  <meta property="og:image:alt" content="Praiómetro: vale a pena ir à praia hoje?" />
   <!-- O twitter:card estava só na entrada, e sem ele o X e o LinkedIn caem
        para um cartão pequeno, com a imagem ao lado em vez da imagem inteira.
        As páginas de região existem justamente para serem partilhadas.
@@ -128,6 +129,9 @@ ${ld}
   </script>
 </head>
 <body>
+  <header class="cabeca">
+    <a class="cabeca__marca" href="/"><img src="/assets/img/logotipo.svg" alt="Praiómetro" width="195" height="26" /></a>
+  </header>
   <main class="texto">
     <nav class="migalhas" aria-label="Onde estás">
       ${migalhas}

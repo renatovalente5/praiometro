@@ -42,6 +42,8 @@ const ESQUELETO = [
   '/assets/img/icon-192.png',
   '/assets/img/icon-512.png',
   '/assets/img/favicon.svg',
+  '/assets/img/logotipo.svg',
+  '/assets/fonts/onest.woff2',
 ];
 
 self.addEventListener('install', function (e) {

@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Vale a pena ir à praia hoje? — Praiómetro</title>
   <meta name="description" content="Escolhe entre 1309 praias de Portugal e vê a nota de hoje e dos próximos 5 dias: vento, sol, calor e temperatura da água num semáforo. Sem termos técnicos." />
-  <meta name="theme-color" content="#0891b2" />
+  <meta name="theme-color" content="#f3f7fa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#061620" media="(prefers-color-scheme: dark)" />
   <meta name="color-scheme" content="light dark" />
 
   <!-- Obrigatório, e não decorativo: este alojamento serve /privacidade e
@@ -24,7 +25,7 @@
   <meta property="og:image" content="https://praiometro.pt/assets/img/og.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Praiómetro — semáforo verde, amarelo e vermelho para saber se vale a pena ir à praia." />
+  <meta property="og:image:alt" content="Praiómetro: vale a pena ir à praia hoje?" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://praiometro.pt/assets/img/og.png" />
 
@@ -53,6 +54,7 @@
        serem clicados. A marine-api só é chamada em praias de mar, e por isso
        desce a dns-prefetch: poupa o handshake sem o pagar adiantado. -->
   <link rel="dns-prefetch" href="https://marine-api.open-meteo.com" />
+  <link rel="preload" href="/assets/fonts/onest.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/assets/css/estilo.css" />
   <!-- O `crossorigin` é obrigatório: o fetch() usa modo cors, um preload sem
        ele é no-cors, os modos não casam e o ficheiro vem DUAS vezes. O href
@@ -84,12 +86,6 @@
        tirava o acesso por teclado ao controlo principal. -->
   <a class="salta" href="#principal">Saltar para o conteúdo</a>
 
-  <!-- O céu de fundo muda de cor com o veredicto do dia escolhido. -->
-  <div class="ceu" id="ceu" aria-hidden="true">
-    <span class="ceu__sol"></span>
-    <span class="ceu__mar"></span>
-  </div>
-
   <header class="topo">
     <!-- A caixa fica sempre, com altura reservada; o que está lá dentro é que
          só aparece quando se sabe se há sessão, para não piscar «Entrar» a
@@ -119,11 +115,12 @@
 
     <!-- O <h1> diz a marca E a pergunta a que o site responde. Sozinha, a
          palavra «Praiómetro» só é procurável por quem já a conhece. -->
+    <!-- O logótipo é uma imagem (com o modo escuro lá dentro) e o NOME vai em
+         texto escondido à vista: o <h1> continua a dizer a marca e a pergunta,
+         e é isso que o Google e os leitores de ecrã lêem. -->
     <h1 class="marca">
-      <span class="marca__icone" aria-hidden="true">
-        <svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="12" r="6" fill="currentColor"/><path d="M2 24c3 0 3-2 6-2s3 2 6 2 3-2 6-2 3 2 6 2 3-2 6-2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
-      </span>
-      Praiómetro<span class="marca__claim">Vale a pena ir à praia hoje?</span>
+      <img class="marca__logo" src="/assets/img/logotipo.svg" alt="" width="300" height="40" />
+      <span class="visually-hidden">Praiómetro: </span><span class="marca__claim">Vale a pena ir à praia hoje?</span>
     </h1>
   </header>
 
@@ -181,6 +178,10 @@
              não.» Fica vazia no estado junto — a palavra vive lá dentro da
              caixa — e o :empty tira-a do fluxo, sem caixa reservada e sem
              salto de layout. -->
+        <!-- O MOSTRADOR da marca: os pontos acendem-se até à nota do dia e o
+             sol pousa nela. Só para quem vê: a nota do dia é lida no separador
+             do dia, e a de cada parte no seu bloco. -->
+        <div class="dial" id="v-dial" aria-hidden="true"></div>
         <p class="veredicto__resposta" id="v-resposta"></p>
 
         <!-- AS DUAS PARTES DO DIA, de uma de duas formas e mais nenhuma:
@@ -249,8 +250,8 @@
            não no fundo da página. -->
       <p class="aviso-bandeiras">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>
-        <span>Estas cores dizem se <strong>vale a pena ir</strong> — não se o mar está seguro.
-        Na praia, a bandeira do nadador-salvador manda sempre.</span>
+        <span>O Praiómetro diz se <strong>vale a pena ir</strong>, não se o mar está seguro.
+        Na praia, manda a bandeira do nadador-salvador.</span>
       </p>
 
     </section>
@@ -274,6 +275,7 @@
   </main>
 
   <footer class="rodape">
+    <img class="rodape__marca" src="/assets/img/logotipo.svg" alt="Praiómetro" width="195" height="26" />
     <nav class="rodape__nav" aria-label="Páginas do site">
       <a href="/praias/">Todas as praias</a>
       <a href="/metodologia/">Como isto decide</a>

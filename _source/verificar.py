@@ -51,9 +51,20 @@ class Q(http.server.SimpleHTTPRequestHandler):
 _cadeado = json.load(open(os.path.join(RAIZ, '_build', 'dados', 'slugs.json'), encoding='utf8'))
 SLUG_ID = {v['slug']: k for k, v in _cadeado.items()}
 ID_SLUG = {k: v['slug'] for k, v in _cadeado.items()}
+class Servidor(http.server.ThreadingHTTPServer):
+    """E A FILA À PORTA TEM DE CABER UMA PÁGINA INTEIRA.
+
+    O `socketserver` escuta com uma fila de 5 (`request_queue_size`). Em
+    HTTP/1.0 o Chrome abre uma ligação por ficheiro, várias de cada vez, e no
+    macOS as que já não cabem na fila levam RESET: o Chrome dá
+    `net::ERR_SOCKET_NOT_CONNECTED`, a página arranca sem o app.js ou sem a
+    lista de praias, e a bateria parava em «não medido» sem defeito nenhum no
+    site — foi assim a 28 nov, na secção 4. Medido nesse dia: rajadas de 20
+    ligações perdiam 29 % com a fila de 5, e nenhuma com 64.
+    """
+    request_queue_size = 64
 PORTA=livre()
-srv=http.server.ThreadingHTTPServer(('127.0.0.1',PORTA),
-                                    lambda *a,**k: Q(*a,directory=RAIZ,**k))
+srv=Servidor(('127.0.0.1',PORTA), lambda *a,**k: Q(*a,directory=RAIZ,**k))
 srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever,daemon=True).start()
 
@@ -3110,8 +3121,8 @@ class _Q(_hs.SimpleHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
     def log_message(self, *a): pass
 _P = livre()
-_srv = _hs.ThreadingHTTPServer(('127.0.0.1', _P),
-                               lambda *a, **k: _Q(*a, directory=RAIZ + '/_site', **k))
+_srv = Servidor(('127.0.0.1', _P),
+                lambda *a, **k: _Q(*a, directory=RAIZ + '/_site', **k))
 _srv.daemon_threads = True
 _th.Thread(target=_srv.serve_forever, daemon=True).start()
 _vivo = True

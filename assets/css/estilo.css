@@ -513,7 +513,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 /* Seis dias numa fila: o nome, o mostrador pequeno (onze pontos e o sol), a
    nota e a palavra. No telemóvel a fila rola; no computador cabe toda. */
 .dias {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(5.4rem, 1fr);
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(5.6rem, 1fr);
   gap: .5rem; margin-top: .9rem;
   overflow-x: auto; overscroll-behavior-x: contain;
   padding: 4px 3px 6px; margin-inline: -3px;
@@ -527,12 +527,15 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   scroll-snap-align: start;
   display: flex; flex-direction: column; align-items: center; gap: .2rem;
   padding: .75rem .3rem .7rem; cursor: pointer; font: inherit; color: var(--tinta);
-  background: var(--carta); border: 0; border-radius: var(--raio-g);
+  /* Uma borda de 2 px a sério (transparente) e o fio de 1 px por fora: a borda é
+     a que o dia escolhido pinta, e as contas de «o texto cabe na célula» da
+     bateria descontam-na. */
+  background: var(--carta); border: 2px solid transparent; border-radius: var(--raio-g);
   box-shadow: 0 0 0 1px var(--borda);
-  transition: box-shadow var(--t), background var(--t);
+  transition: transform var(--t), box-shadow var(--t), background var(--t);
 }
-@media (hover: hover) { .dia:hover { box-shadow: 0 0 0 1px var(--tinta-3); } }
-.dia[aria-selected="true"] { background: var(--carta-2); box-shadow: 0 0 0 2px var(--marca); }
+@media (hover: hover) { .dia:hover { transform: translateY(-2px); } }
+.dia[aria-selected="true"] { background: var(--carta-2); border-color: var(--marca); box-shadow: none; }
 .dia__nome { font-size: .9rem; font-weight: 700; color: var(--tinta); }
 .dia__bolha { width: 52px; height: 30px; display: grid; place-items: end center; margin-top: .15rem; }
 .dia__bolha svg { width: 100%; height: auto; display: block; }

@@ -19,3 +19,11 @@ _site/
 # segredos — nunca no repositório
 *.env
 sb.env
+
+# a app (movel/): dependências e projectos nativos gerados pelo prebuild
+movel/node_modules/
+movel/.expo/
+movel/ios/
+movel/android/
+movel/dist/
+movel/expo-env.d.ts

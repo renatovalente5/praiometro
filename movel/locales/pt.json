@@ -1,0 +1,9 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "Praiómetro",
+    "NSLocationWhenInUseUsageDescription": "Para te mostrar as melhores praias perto de ti. A localização não sai do telemóvel."
+  },
+  "android": {
+    "app_name": "Praiómetro"
+  }
+}

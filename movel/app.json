@@ -1,0 +1,92 @@
+{
+  "expo": {
+    "name": "Praiometro",
+    "slug": "praiometro",
+    "owner": "renatovalente5",
+    "scheme": "praiometro",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/imagens/icone.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#F3F7FA",
+    "ios": {
+      "bundleIdentifier": "pt.praiometro.app",
+      "appleTeamId": "6M2QCLR98V",
+      "supportsTablet": false,
+      "icon": "./assets/Praiometro.icon",
+      "config": {
+        "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "CFBundleDevelopmentRegion": "pt-PT",
+        "CFBundleName": "Praiómetro",
+        "CFBundleDisplayName": "Praiómetro",
+        "NSLocationWhenInUseUsageDescription": "Para te mostrar as melhores praias perto de ti."
+      }
+    },
+    "android": {
+      "package": "pt.praiometro.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/imagens/adaptativo-frente.png",
+        "monochromeImage": "./assets/imagens/adaptativo-monocromatico.png",
+        "backgroundColor": "#0B3954"
+      },
+      "edgeToEdgeEnabled": true,
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION"
+      ],
+      "blockedPermissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Praiómetro",
+      "lang": "pt-PT"
+    },
+    "locales": {
+      "pt-PT": "./locales/pt.json",
+      "pt": "./locales/pt.json"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/Onest-Medium.ttf",
+            "./assets/fonts/Onest-SemiBold.ttf",
+            "./assets/fonts/Onest-Bold.ttf",
+            "./assets/fonts/Onest-ExtraBold.ttf"
+          ]
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/imagens/arranque.png",
+          "imageWidth": 140,
+          "backgroundColor": "#F3F7FA",
+          "dark": {
+            "image": "./assets/imagens/arranque-escuro.png",
+            "backgroundColor": "#061620"
+          }
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Para te mostrar as melhores praias perto de ti."
+        }
+      ],
+      "./plugins/nome-android.js"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

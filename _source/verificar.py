@@ -2914,10 +2914,15 @@ else:
 # era excepção de um gerador e não convenção: exactamente o tipo de coisa que
 # ninguém vê a olho e que um leitor de ecrã anuncia como estrutura partida.
 # Vale para o site inteiro, e não só para a entrada.
+# AS PASTAS QUE NÃO SÃO O SITE, as mesmas três vezes. A `movel/` é a app do
+# iPhone e do Android: o _build/gerar.js não a publica, e o `expo export` deixa
+# lá um movel/dist/index.html que não é página do site nenhuma — contá-lo aqui
+# era acusar o site de uma página que ninguém consegue abrir.
+_FORA_DO_SITE = ('/_site', '/_source', '/_build', '/.git', '/node_modules', '/movel')
 antes = len(falhas)
 _vistas = 0
 for _dir, _subs, _fich in os.walk(RAIZ):
-    if any(x in _dir for x in ('/_site', '/_source', '/_build', '/.git', '/node_modules')):
+    if any(x in _dir for x in _FORA_DO_SITE):
         continue
     for _f in sorted(_fich):
         if not _f.endswith('.html'):
@@ -2945,7 +2950,7 @@ if len(falhas) == antes:
 antes = len(falhas)
 _sem, _com = [], 0
 for _dir, _subs, _fich in os.walk(RAIZ):
-    if any(x in _dir for x in ('/_site', '/_source', '/_build', '/.git', '/node_modules')):
+    if any(x in _dir for x in _FORA_DO_SITE):
         continue
     for _f in sorted(_fich):
         if not _f.endswith('.html'):
@@ -2970,7 +2975,7 @@ if len(falhas) == antes:
 antes = len(falhas)
 _ok = 0
 for _dir, _subs, _fich in os.walk(RAIZ):
-    if any(x in _dir for x in ('/_site', '/_source', '/_build', '/.git', '/node_modules')):
+    if any(x in _dir for x in _FORA_DO_SITE):
         continue
     for _f in sorted(_fich):
         if not _f.endswith('.html'):

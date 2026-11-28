@@ -1,0 +1,13 @@
+{
+  "name": "praiometro-conta",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "testar": "node testar.mjs",
+    "publicar": "wrangler d1 migrations apply praiometro --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.139.0"
+  }
+}

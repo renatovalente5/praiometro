@@ -1536,36 +1536,67 @@
 
   var C = window.Conta;
 
+  /* A maçã do botão da Apple, para o círculo da conta de quem entrou com ela:
+     a Apple não nos dá nome nenhum, e um «?» no lugar da inicial parecia erro. */
+  var MACA = '<svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>';
+
+  function nomeDe(quem) {
+    return quem.nome || quem.email || (quem.fornecedor === 'apple' ? 'Conta Apple' : 'A tua conta');
+  }
+
   function desenharConta() {
     /* As páginas de praia não vão ter a caixa da conta. Sem esta guarda, a
        primeira linha rebentava e levava atrás tudo o que corre depois. */
     if (!el('conta')) return;
     var quem = C.quem();
     el('conta-entrar').hidden = !!quem || !C.disponivel();
+    if (quem) el('conta-entrar').open = false;
     /* Sem nada para mostrar, não se reserva a altura: só faz sentido guardá-la
        para o caso em que algo vai mesmo aparecer. */
     el('conta').classList.toggle('conta--vazia', !quem && !C.disponivel());
     el('conta-menu').hidden = !quem;
     if (!quem) { el('conta-menu').open = false; return; }
-    var nome = quem.nome || quem.email || '';
-    el('conta-inicial').textContent = (nome.trim()[0] || '?').toUpperCase();
+    var nome = nomeDe(quem);
+    var ini = el('conta-inicial');
+    if (quem.fornecedor === 'apple' && !quem.nome) ini.innerHTML = MACA;
+    else ini.textContent = (nome.trim()[0] || '?').toUpperCase();
     el('conta-nome').textContent = nome;
     el('conta-email').textContent = quem.email && quem.email !== nome ? quem.email : '';
     el('conta-menu').querySelector('summary').setAttribute('aria-label', 'A tua conta: ' + nome);
   }
 
-  on('conta-entrar', 'click', function () {
-    this.disabled = true;
-    /* Antes de sair da página, guarda a lista que existe agora: é ela que
-       volta se a pessoa terminar sessão neste aparelho. */
-    F.guardarAntesDeEntrar();
-    C.entrar().catch(function (e) {
-      el('conta-entrar').disabled = false;
-      estado.textContent = e && e.message === 'armazenamento-bloqueado'
-        ? 'O teu browser está a bloquear o armazenamento e sem ele não é possível entrar. Experimenta fora da navegação privada.'
-        : 'Não conseguimos abrir a entrada com o Google. Tenta outra vez.';
+  function botoesEntrar(ligados) {
+    [].forEach.call(doc.querySelectorAll('[data-entrar]'), function (b) { b.disabled = !ligados; });
+  }
+  /* A falha da entrada fica DENTRO do «Entrar», ao lado dos botões para tentar
+     outra vez. Na linha de estado da procura não durava: a previsão da praia
+     que abre a seguir limpa-a, e a mensagem piscava e sumia. */
+  function falhaDaEntrada(texto) {
+    var e = el('conta-erro');
+    if (!e) return;
+    e.textContent = texto || '';
+    e.hidden = !texto;
+    if (texto) el('conta-entrar').open = true;
+  }
+  [].forEach.call(doc.querySelectorAll('[data-entrar]'), function (b) {
+    b.addEventListener('click', function () {
+      var fornecedor = b.getAttribute('data-entrar');
+      falhaDaEntrada('');
+      botoesEntrar(false);
+      /* Antes de sair da página, guarda a lista que existe agora: é ela que
+         volta se a pessoa terminar sessão neste aparelho. */
+      F.guardarAntesDeEntrar();
+      C.entrar(fornecedor).catch(function (e) {
+        botoesEntrar(true);
+        falhaDaEntrada(e && e.message === 'armazenamento-bloqueado'
+          ? 'O teu browser está a bloquear o armazenamento e sem ele não é possível entrar. Experimenta fora da navegação privada.'
+          : 'Não conseguimos abrir a entrada com ' + (fornecedor === 'apple' ? 'a Apple' : 'o Google') + '. Tenta outra vez.');
+      });
     });
   });
+  /* Quem volta atrás do ecrã do Google ou da Apple recebe a página da cache de
+     navegação, com os botões ainda desligados do clique de ida. */
+  window.addEventListener('pageshow', function (e) { if (e.persisted) botoesEntrar(true); });
 
   /* Depois de terminar sessão, o aparelho não pode ficar com as praias da
      conta: num computador partilhado, a pessoa seguinte carregava-as para a
@@ -1577,7 +1608,7 @@
     desenharFavoritos();
     coresDosFavoritos();
     estado.textContent = msg;
-    var alvo = C.disponivel() ? el('conta-entrar') : el('procura');
+    var alvo = C.disponivel() ? el('conta-entrar').querySelector('summary') : el('procura');
     if (alvo) alvo.focus();
   }
 
@@ -1608,7 +1639,7 @@
   function desenharPerfil() {
     var quem = C.quem();
     if (!quem) return;
-    var nome = quem.nome || quem.email || '';
+    var nome = nomeDe(quem);
     el('perfil-nome').textContent = nome;
     el('perfil-email').textContent = quem.email && quem.email !== nome ? quem.email : '';
     var n = F.lista().length;
@@ -1665,22 +1696,29 @@
   /* Um <details> não fecha sozinho: sem isto o menu da conta ficava aberto por
      cima da página até se voltar a carregar no avatar. */
   doc.addEventListener('click', function (e) {
-    if (!e.target.closest('#conta')) el('conta-menu').open = false;
+    if (!e.target.closest('#conta')) fecharMenusDaConta();
   });
+  /* Os dois <details> da conta (o «Entrar» e o menu de quem entrou) fecham-se
+     da mesma maneira: clique fora, Tab para fora e Escape. */
+  function fecharMenusDaConta() {
+    ['conta-menu', 'conta-entrar'].forEach(function (id) { var m = el(id); if (m) m.open = false; });
+  }
   /* Idem para o menu da conta: sair dele com Tab deixava-o aberto por cima da
      página, com o foco a andar por baixo. */
   doc.addEventListener('focusout', function (e) {
     if (!e.target.closest || !e.target.closest('#conta')) return;
     var vai = e.relatedTarget;
     if (vai && vai.closest && vai.closest('#conta')) return;
-    var m = el('conta-menu'); if (m) m.open = false;
+    fecharMenusDaConta();
   });
   doc.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    var m = el('conta-menu');
-    if (!m.open) return;
-    m.open = false;
-    m.querySelector('summary').focus();
+    ['conta-menu', 'conta-entrar'].forEach(function (id) {
+      var m = el(id);
+      if (!m || !m.open) return;
+      m.open = false;
+      m.querySelector('summary').focus();
+    });
   });
 
   function avisar(texto) {
@@ -1934,13 +1972,16 @@
     });
   }
 
-  /* A troca do código do Google não depende da lista de praias para nada, e
-     estava presa ao mesmo .then: se o praias.json falhasse — deploy a meio,
-     cache a devolver 404 em HTML, rede fraca — o código OAuth expirava sem ser
+  /* A troca do token do Google ou da Apple não depende da lista de praias para
+     nada, e estava presa ao mesmo .then: se o praias.json falhasse — deploy a
+     meio, cache a devolver 404 em HTML, rede fraca — o token expirava sem ser
      trocado e a entrada falhava por uma razão sem relação nenhuma. */
   var regresso = C.tratarRegresso()
-    .catch(function () {
-      estado.textContent = 'Não conseguimos concluir a entrada. Tenta outra vez.';
+    .catch(function (e) {
+      /* Desistir no ecrã do Google ou da Apple não pede mensagem nenhuma. */
+      if (!e || e.message !== 'cancelado') {
+        falhaDaEntrada('Não conseguimos concluir a entrada. Tenta outra vez.');
+      }
       return null;
     })
     .then(function () { desenharConta(); });

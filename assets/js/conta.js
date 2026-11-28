@@ -1,35 +1,58 @@
 /* =============================================================
-   CONTA — entrar com Google e sincronizar as praias guardadas
+   CONTA — entrar com a Apple ou com o Google e sincronizar as praias
    =============================================================
-   Fala directamente com o Supabase por HTTP, sem SDK: o oficial traz
-   realtime, storage e functions que aqui não se usam, são ~120 KB e mais
-   um pedido a um CDN, num site que não tem dependências externas nenhumas.
+   Fala com a conta do Praiómetro — um Worker da Cloudflare, na pasta
+   conta/ do repositório — por HTTP, sem SDK nenhum.
 
-   O fluxo é PKCE, não implícito: o código que volta do Google só serve
-   acompanhado de um segredo que nunca sai deste browser, e o token de
-   acesso nunca aparece na barra de endereço nem no histórico.
+   ENTRAR SEM SEGREDOS. O Google devolve um id_token (response_type=id_token)
+   e a Apple um code + id_token, sem scope nenhum; os dois voltam no
+   FRAGMENTO do endereço (#…), que nunca sai do browser — nem o GitHub Pages
+   o vê. Este ficheiro manda o id_token ao Worker com o nonce que gerou ao
+   sair, e é o Worker que confere a assinatura do Google ou da Apple. O
+   «state» impede que um regresso forjado entre por aqui; o nonce amarra o
+   token a esta ida; e o Worker só aceita cada token uma vez.
 
-   A chave que está aqui em baixo é PÚBLICA por desenho — é a «anon», e
-   sozinha não dá acesso a nada: quem manda são as políticas de Row Level
-   Security na base de dados, que só deixam cada pessoa ver e mexer nas
-   suas linhas. Verificado: sem sessão, ler devolve vazio e escrever dá 401.
+   A SESSÃO é um código ao acaso que o Worker dá e de que só guarda o
+   resumo. O nome e o email (só o Google os manda) ficam neste browser, para
+   o menu da conta.
    ============================================================= */
 (function () {
   'use strict';
 
-  var URL_BASE = 'https://nfcqzkhivbsqwiyopjca.supabase.co';
-  var ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5mY3F6a2hpdmJzcXdpeW9wamNhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU3MDU0NTQsImV4cCI6MjEwMTI4MTQ1NH0.8TvdKiBuSHanwLRnirEPu7hDqBRKG_2fnrtHCXebHv8';
+  var API = 'https://praiometro-conta.renato-lima-valente-dcb.workers.dev';
+  /* Nos ensaios (a bateria, o wrangler dev) a conta pode estar noutro sítio —
+     mas só nesta máquina: em praiometro.pt esta linha não muda nada. */
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    try { API = localStorage.getItem('pm:api') || API; } catch (e) { }
+  }
 
-  /* O cliente OAuth existe e a cadeia foi verificada até ao ecrã do Google.
-     Nota: enquanto a aplicação estiver em «modo de testes» no Google Cloud, só
-     entram os emails da lista de utilizadores de teste — para toda a gente
-     poder entrar é preciso carregar em «Publicar aplicação». */
-  var GOOGLE_PRONTO = true;
+  /* Os identificadores são públicos por natureza: vão no endereço que se abre.
+     Os dois só aceitam voltar a https://praiometro.pt/ (e o Google também a
+     http://localhost:4182/, para ensaios). */
+  var FORNECEDORES = {
+    apple: function (volta, estado, nonce) {
+      return 'https://appleid.apple.com/auth/authorize'
+        + '?client_id=pt.praiometro.site'
+        + '&redirect_uri=' + encodeURIComponent(volta)
+        + '&response_type=' + encodeURIComponent('code id_token')
+        + '&response_mode=fragment'
+        + '&state=' + estado + '&nonce=' + nonce;
+    },
+    google: function (volta, estado, nonce) {
+      return 'https://accounts.google.com/o/oauth2/v2/auth'
+        + '?client_id=386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com'
+        + '&redirect_uri=' + encodeURIComponent(volta)
+        + '&response_type=id_token'
+        + '&scope=' + encodeURIComponent('openid email profile')
+        + '&prompt=select_account'
+        + '&state=' + estado + '&nonce=' + nonce;
+    }
+  };
 
   /* Prefixadas: renatovalente5.github.io é uma origem só, partilhada com todos
      os outros sites que lá vivem, e portanto um localStorage só. */
   var CHAVE_SESSAO = 'pm:sessao';
-  var CHAVE_VERIF = 'pm:pkce';
+  var CHAVE_IDA = 'pm:entrada';
   var sessao = null;
   var ouvintes = [];
 
@@ -45,9 +68,6 @@
     crypto.getRandomValues(a);
     return b64url(a);
   }
-  function sha256(s) {
-    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)).then(b64url);
-  }
 
   function guardarSessao(s) {
     sessao = s;
@@ -61,110 +81,97 @@
   function lerSessao() {
     try {
       var s = JSON.parse(localStorage.getItem(CHAVE_SESSAO) || 'null');
-      return s && s.access_token && s.refresh_token ? s : null;
-    } catch (e) { return null; }
+      if (s && typeof s.token === 'string' && s.id) return s;
+      /* Uma sessão do tempo do Supabase (access_token/refresh_token) já não
+         abre nada: sai, e o «Entrar» volta a aparecer. As praias do aparelho
+         ficam onde estão. */
+      if (s) localStorage.removeItem(CHAVE_SESSAO);
+    } catch (e) { }
+    return null;
   }
 
-  function daResposta(d) {
-    if (!d || !d.access_token) return null;
-    var u = d.user || {};
-    return {
-      access_token: d.access_token,
-      refresh_token: d.refresh_token,
-      /* Renova-se um minuto antes de expirar, para nunca se usar um token
-         que morre a meio do pedido. */
-      expira: new Date().getTime() + ((d.expires_in || 3600) - 60) * 1000,
-      id: u.id,
-      email: u.email,
-      nome: (u.user_metadata && (u.user_metadata.full_name || u.user_metadata.name)) || u.email || '',
-      foto: (u.user_metadata && (u.user_metadata.avatar_url || u.user_metadata.picture)) || ''
-    };
-  }
+  /* --------------------------------------------------------- o servidor */
 
-  function pedirToken(corpo, tipo) {
-    return fetch(URL_BASE + '/auth/v1/token?grant_type=' + tipo, {
-      method: 'POST',
-      headers: { 'apikey': ANON, 'Content-Type': 'application/json' },
-      body: JSON.stringify(corpo)
-    }).then(function (r) {
-      return r.json().then(function (d) {
-        if (!r.ok) {
-          var e = new Error(d.error_description || d.msg || d.error || ('HTTP ' + r.status));
-          e.estado = r.status;   /* quem apanha precisa de saber se foi recusa ou rede */
-          throw e;
-        }
-        return d;
-      });
-    });
-  }
-
-  /* Devolve um token válido, renovando-o se estiver a expirar. */
-  function token() {
+  function pedir(caminho, opcoes) {
     if (!sessao) return Promise.reject(new Error('sem sessão'));
-    if (new Date().getTime() < sessao.expira) return Promise.resolve(sessao.access_token);
-
-    function renovar(refresh) {
-      return pedirToken({ refresh_token: refresh }, 'refresh_token').then(function (d) {
-        var s = daResposta(d);
-        /* A resposta da renovação nem sempre traz o utilizador outra vez. */
-        if (s && !s.id) { s.id = sessao.id; s.email = sessao.email; s.nome = sessao.nome; s.foto = sessao.foto; }
-        guardarSessao(s);
-        return s.access_token;
-      });
-    }
-
-    return renovar(sessao.refresh_token).catch(function (e) {
-      /* Outro separador pode ter renovado entretanto e rodado o token: a nossa
-         cópia em memória ficou velha, mas a boa está no localStorage. */
-      var guardada = lerSessao();
-      if (guardada && sessao && guardada.refresh_token !== sessao.refresh_token) {
-        sessao = guardada;
-        return renovar(guardada.refresh_token).catch(function (e2) { return desistir(e2); });
-      }
-      return desistir(e);
+    var o = opcoes || {};
+    var h = { 'Authorization': 'Bearer ' + sessao.token };
+    if (o.body) h['Content-Type'] = 'application/json';
+    o.headers = h;
+    return fetch(API + caminho, o).then(function (r) {
+      /* Só se apaga a sessão quando o servidor DIZ que ela já não existe —
+         terminada noutro aparelho, conta apagada, um ano sem uso. Uma falha
+         de rede (wifi de hotel, avião, túnel) nem chega aqui: não pode
+         obrigar ninguém a entrar outra vez. */
+      if (r.status === 401) guardarSessao(null);
+      if (!r.ok) return r.text().then(function (t) { throw new Error(r.status + ' ' + t); });
+      /* Ler o texto e só depois decidir: o juntar responde 201 SEM corpo. */
+      return r.text().then(function (t) { return t ? JSON.parse(t) : null; });
     });
-
-    /* Só se apaga a sessão quando o servidor DIZ que o token não presta. Uma
-       falha de rede — wifi de hotel, avião, túnel — não pode obrigar a pessoa
-       a entrar outra vez: o refresh token dela continua bom. */
-    function desistir(e) {
-      if (e && e.estado >= 400 && e.estado < 500) guardarSessao(null);
-      throw e;
-    }
   }
 
   /* ------------------------------------------------------------ entrar */
 
-  function entrar() {
-    /* crypto.subtle só existe em contexto seguro. Em http:// que não seja
-       localhost — testar no telemóvel por http://192.168.1.x, um portal
-       cativo — a chamada atirava de forma SÍNCRONA, escapava ao .catch de quem
-       chamou, e o botão ficava morto sem explicação. */
-    if (!(window.crypto && crypto.subtle && window.TextEncoder)) {
-      return Promise.reject(new Error('contexto-inseguro'));
-    }
-    var verificador = aleatorio(48);
-    /* Sem o verificador não há regresso possível: mais vale não sair da página
-       do que mandar a pessoa ao Google para voltar a um erro. Acontece no iOS
-       com «Bloquear todos os cookies» e em webviews de aplicações. */
+  function entrar(fornecedor) {
+    var ir = Object.prototype.hasOwnProperty.call(FORNECEDORES, fornecedor) && FORNECEDORES[fornecedor];
+    if (!ir) return Promise.reject(new Error('fornecedor'));
+    if (!(window.crypto && crypto.getRandomValues)) return Promise.reject(new Error('contexto-inseguro'));
+    /* A praia que está aberta vai na mala e volta no regresso: os dois só
+       aceitam voltar à raiz, sem o #praia. */
+    var ida = { fornecedor: fornecedor, estado: aleatorio(24), nonce: aleatorio(32), volta: location.hash || '' };
+    var texto = JSON.stringify(ida);
+    /* Sem a mala não há regresso possível: mais vale não sair da página do
+       que mandar a pessoa ao Google ou à Apple para voltar a um erro.
+       Acontece no iOS com «Bloquear todos os cookies» e em webviews. */
     try {
-      sessionStorage.setItem(CHAVE_VERIF, verificador);
-      if (sessionStorage.getItem(CHAVE_VERIF) !== verificador) throw new Error('não gravou');
+      sessionStorage.setItem(CHAVE_IDA, texto);
+      if (sessionStorage.getItem(CHAVE_IDA) !== texto) throw new Error('não gravou');
     } catch (e) {
       return Promise.reject(new Error('armazenamento-bloqueado'));
     }
-    return sha256(verificador).then(function (desafio) {
-      var volta = location.origin + location.pathname;
-      location.href = URL_BASE + '/auth/v1/authorize'
-        + '?provider=google'
-        + '&redirect_to=' + encodeURIComponent(volta)
-        + '&code_challenge=' + desafio
-        + '&code_challenge_method=s256';
+    location.href = ir(location.origin + '/', ida.estado, ida.nonce);
+    return Promise.resolve();
+  }
+
+  /* Volta da Apple ou do Google: o token vem no fragmento. Limpa o endereço
+     logo (o token não pode ficar no histórico, e a leitura do #praia que vem
+     a seguir tem de encontrar uma praia) e troca o token por uma sessão. */
+  function tratarRegresso() {
+    var h = (location.hash || '').slice(1);
+    if (!/(^|&)(id_token|error)=/.test(h)) return Promise.resolve(null);
+    var p = new URLSearchParams(h);
+    var ida = null;
+    try { ida = JSON.parse(sessionStorage.getItem(CHAVE_IDA) || 'null'); } catch (e) { }
+    try { sessionStorage.removeItem(CHAVE_IDA); } catch (e) { }
+    history.replaceState(null, '', location.pathname + location.search + ((ida && ida.volta) || ''));
+
+    if (!ida || !p.get('state') || p.get('state') !== ida.estado) {
+      return Promise.reject(new Error('regresso-desconhecido'));
+    }
+    var erro = p.get('error');
+    if (erro) {
+      /* Desistir no ecrã do Google ou da Apple não é um erro: a pessoa mudou de ideias. */
+      var desistiu = erro === 'access_denied' || erro === 'user_cancelled_authorize';
+      return Promise.reject(new Error(desistiu ? 'cancelado' : erro));
+    }
+    var idToken = p.get('id_token');
+    if (!idToken) return Promise.reject(new Error('sem-token'));
+    return fetch(API + '/entrar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fornecedor: ida.fornecedor, id_token: idToken, nonce: ida.nonce })
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok || !d || !d.token) throw new Error('entrada recusada: ' + r.status);
+        var s = { token: d.token, id: d.id, fornecedor: d.fornecedor, nome: d.nome || '', email: d.email || '' };
+        guardarSessao(s);
+        return s;
+      });
     });
   }
 
   function sair() {
-    var t = sessao && sessao.access_token;
+    var t = sessao && sessao.token;
     /* Sair devolve o aparelho ao estado de antes de entrar, e a lista que volta
        é a local: se entrar outra vez, tem de haver fusão de novo.
 
@@ -175,97 +182,34 @@
     try { localStorage.removeItem(CHAVE_PEND); } catch (e) { }
     guardarSessao(null);
     if (!t) return Promise.resolve();
-    return fetch(URL_BASE + '/auth/v1/logout?scope=local', {
+    return fetch(API + '/sair', {
       method: 'POST',
-      headers: { 'apikey': ANON, 'Authorization': 'Bearer ' + t }
-    }).catch(function () { });
-  }
-
-  /* Volta do Google: troca o código pelo par de tokens e limpa o endereço. */
-  function tratarRegresso() {
-    var p = new URLSearchParams(location.search);
-    var codigo = p.get('code'), erro = p.get('error_description') || p.get('error');
-    if (!codigo && !erro) return Promise.resolve(null);
-
-    var limpo = location.pathname + (location.hash || '');
-    history.replaceState(null, '', limpo);
-    if (erro) return Promise.reject(new Error(erro));
-
-    var verificador = '';
-    try { verificador = sessionStorage.getItem(CHAVE_VERIF) || ''; } catch (e) { }
-    try { sessionStorage.removeItem(CHAVE_VERIF); } catch (e) { }
-    if (!verificador) return Promise.reject(new Error('sessão de entrada perdida'));
-
-    return pedirToken({ auth_code: codigo, code_verifier: verificador }, 'pkce')
-      .then(function (d) {
-        var s = daResposta(d);
-        guardarSessao(s);
-        return s;
-      });
+      headers: { 'Authorization': 'Bearer ' + t },
+      keepalive: true
+    }).then(function () { }, function () { });
   }
 
   /* ---------------------------------------------------------- favoritos */
 
-  function pedir(caminho, opcoes) {
-    return token().then(function (t) {
-      var o = opcoes || {};
-      o.headers = Object.assign({
-        'apikey': ANON,
-        'Authorization': 'Bearer ' + t,
-        'Content-Type': 'application/json'
-      }, o.headers || {});
-      return fetch(URL_BASE + '/rest/v1/' + caminho, o);
-    }).then(function (r) {
-      if (!r.ok) return r.text().then(function (t) { throw new Error(r.status + ' ' + t); });
-      /* Ler o texto e só depois decidir, em vez de perguntar pelo status. O
-         `return=minimal` do juntarNuvem responde 201 com corpo VAZIO, não 204:
-         a versão anterior tratava só o 204, caía no r.json() e lançava
-         «Unexpected end of JSON input» em TODAS as marcações bem-sucedidas.
-
-         O estrago não era só um erro na consola. O catch punha um `add` na fila
-         de pendentes, o drenar() repetia-o em cada arranque, e se a pessoa
-         entretanto removesse a praia, esse `add` esquecido voltava a metê-la na
-         conta — uma praia removida a reaparecer, sem nada à vista que o
-         explicasse. Medido: INSERT devolve 201 com content-length 0. */
-      return r.text().then(function (t) { return t ? JSON.parse(t) : null; });
-    });
-  }
-
   function lerNuvem() {
-    return pedir('favoritos?select=praia_id,nome,criado_em&order=criado_em.desc');
+    return pedir('/favoritos');
   }
   function juntarNuvem(itens) {
     if (!itens.length) return Promise.resolve(null);
-    return pedir('favoritos?on_conflict=user_id,praia_id', {
+    return pedir('/favoritos', {
       method: 'POST',
-      headers: { 'Prefer': 'resolution=ignore-duplicates,return=minimal' },
-      body: JSON.stringify(itens.map(function (f) {
-        return { user_id: sessao.id, praia_id: f.id, nome: f.n };
-      }))
+      body: JSON.stringify(itens.map(function (f) { return { praia_id: f.id, nome: f.n }; }))
     });
   }
-  /* Um DELETE que não encontra nada responde 204, exactamente como um que
-     apagou — e o 204 aqui passava por sucesso. Era invisível e tinha
-     consequência: nada ia para a fila, e a praia que a pessoa tirou voltava na
-     fusão seguinte, porque continuava na conta.
-
-     `return=representation` obriga a resposta a trazer as linhas apagadas, e
-     zero linhas passa a ser erro — que é o que manda isto para a fila.
-
-     O VALOR VAI SEM ASPAS. Já foi com aspas duplas, por se supor que a vírgula
-     das coordenadas era carácter reservado e precisava delas. Medido contra a
-     base de dados real, com sessão de utilizador: o PostgREST NÃO as retira,
-     procura um valor que inclui os caracteres `"` e não encontra linha nenhuma
-     — 200 com `[]`, ou seja nunca apagava nada. Sem aspas apaga e devolve a
-     linha. Para o operador `eq` a vírgula não precisa de tratamento. */
+  /* A resposta traz as linhas apagadas, e zero linhas é erro — é o que manda
+     a remoção para a fila. Sem isto, uma remoção que não chegou à conta
+     passava por sucesso e a praia voltava na fusão seguinte. */
   function apagarNuvem(praiaId) {
-    return pedir('favoritos?praia_id=eq.' + encodeURIComponent(praiaId), {
-      method: 'DELETE',
-      headers: { 'Prefer': 'return=representation' }
-    }).then(function (linhas) {
-      if (!linhas || !linhas.length) throw new Error('DELETE sem efeito: 0 linhas apagadas');
-      return linhas;
-    });
+    return pedir('/favoritos?praia_id=' + encodeURIComponent(praiaId), { method: 'DELETE' })
+      .then(function (linhas) {
+        if (!linhas || !linhas.length) throw new Error('DELETE sem efeito: 0 linhas apagadas');
+        return linhas;
+      });
   }
 
   /* ------------------------------------------------ operações por cumprir */
@@ -293,10 +237,7 @@
      MESMA praia. Sem isto: a marcação falha por falta de rede e fica um 'add'
      na fila; a pessoa remove a praia e a remoção passa; o 'add' esquecido
      continua lá, e no arranque seguinte o drenar() volta a inserir a praia na
-     conta. Uma praia removida a reaparecer, outra vez.
-
-     O adiar() já substitui a operação anterior para o mesmo id, mas só é
-     chamado quando FALHA — o caminho do êxito não limpava nada. */
+     conta. Uma praia removida a reaparecer, outra vez. */
   function cumprido(id) {
     if (!id) return;
     var v = pendentes();
@@ -341,20 +282,11 @@
       return falhados;
     });
   }
-  /* Apagar mesmo, incluindo o email e o ID do Google — o art. 17.º do RGPD dá
-     direito a isso, e apagar só os favoritos não cumpriria. A linha de
-     auth.users exige a chave de serviço, que nunca pode estar num browser,
-     por isso quem apaga é uma função no servidor. Ela não aceita nenhum id
-     vindo daqui: usa o do token, e os favoritos vão atrás por ON DELETE
-     CASCADE (verificado: 2 linhas -> 0). */
+  /* Apagar mesmo: a conta, o identificador do Google ou da Apple, as sessões
+     e as praias guardadas — o art. 17.º do RGPD dá direito a isso. O Worker
+     não aceita nenhum id vindo daqui: apaga a conta da sessão que pede. */
   function apagarConta() {
-    return token().then(function (t) {
-      return fetch(URL_BASE + '/functions/v1/apagar-conta', {
-        method: 'POST',
-        headers: { 'apikey': ANON, 'Authorization': 'Bearer ' + t }
-      });
-    }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+    return pedir('/conta/apagar', { method: 'POST' }).then(function () {
       return sair();
     });
   }
@@ -364,13 +296,15 @@
   sessao = lerSessao();
 
   window.Conta = {
-    /* Não basta o cliente OAuth existir: sem contexto seguro o PKCE não é
-       sequer possível, e mais vale não mostrar o botão do que mostrá-lo morto. */
+    /* Sem números ao acaso não há state nem nonce, e mais vale não mostrar o
+       botão do que mostrá-lo morto. */
     disponivel: function () {
-      return GOOGLE_PRONTO && !!(window.crypto && crypto.subtle && window.TextEncoder);
+      return !!(window.crypto && crypto.getRandomValues);
     },
     activa: function () { return !!sessao; },
-    quem: function () { return sessao ? { id: sessao.id, email: sessao.email, nome: sessao.nome, foto: sessao.foto } : null; },
+    quem: function () {
+      return sessao ? { id: sessao.id, email: sessao.email, nome: sessao.nome, fornecedor: sessao.fornecedor } : null;
+    },
     entrar: entrar,
     sair: sair,
     tratarRegresso: tratarRegresso,

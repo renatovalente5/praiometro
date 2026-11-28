@@ -269,6 +269,11 @@ class Chrome:
         # O `cmd()` lia as mensagens todas e deitava fora as que não eram a
         # resposta que esperava. Os eventos vinham por ali e morriam ali.
         self.falhas_de_rede = []
+        # E OS ENDEREÇOS DOS DOCUMENTOS que o separador pediu (navegações e os
+        # seus redireccionamentos). A história da navegação só guarda o fim da
+        # cadeia: quando o Google responde com um redireccionamento para a sua
+        # página de erro, o endereço que o site pediu já lá não está.
+        self.documentos = []
         # E CONFIRMA-SE QUE O ALVO RESPONDE, antes de alguém contar com ele.
         # Uma ligação aberta não prova nada: era exactamente esse o sintoma —
         # o handshake passava e o primeiro comando a sério ficava 90s à espera.
@@ -304,6 +309,12 @@ class Chrome:
                     'cors': (p.get('corsErrorStatus') or {}).get('corsError'),
                 })
                 del self.falhas_de_rede[:-40]
+                continue
+            if 'id' not in msg and msg.get('method') == 'Network.requestWillBeSent':
+                p = msg.get('params') or {}
+                if p.get('type') == 'Document':
+                    self.documentos.append((p.get('request') or {}).get('url') or '')
+                    del self.documentos[:-20]
                 continue
             if msg.get('id') == self.id:
                 if 'error' in msg:

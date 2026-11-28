@@ -91,10 +91,23 @@
          só aparece quando se sabe se há sessão, para não piscar «Entrar» a
          quem já entrou nem empurrar a página quando decide. -->
     <div class="conta" id="conta">
-      <button class="conta__entrar" id="conta-entrar" type="button" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16"><path fill="#4285F4" d="M23 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7c2.2-2 3.4-5 3.4-8.6Z"/><path fill="#34A853" d="M12 24c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.5-2-6.4-4.7H1.8v3C3.7 21.5 7.6 24 12 24Z"/><path fill="#FBBC05" d="M5.6 14.7a7.2 7.2 0 0 1 0-4.6v-3H1.8a12 12 0 0 0 0 10.6l3.8-3Z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.2.6 4.4 1.7l3.3-3.3C17.7 1.2 15.1 0 12 0 7.6 0 3.7 2.5 1.8 6.2l3.8 2.9C6.5 6.7 9 4.8 12 4.8Z"/></svg>
-        Entrar
-      </button>
+      <!-- Entrar com a Apple ou com o Google: os dois botões seguem as regras
+           de cada marca (logótipo, cor e texto), e a Apple não fica atrás. -->
+      <details class="conta__entrar" id="conta-entrar" hidden>
+        <summary>Entrar</summary>
+        <div class="conta__corpo">
+          <p class="conta__nota">Para teres as tuas praias em todos os aparelhos.</p>
+          <p class="conta__erro" id="conta-erro" role="alert" hidden></p>
+          <button class="entrar entrar--apple" type="button" data-entrar="apple">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
+            Continuar com a Apple
+          </button>
+          <button class="entrar entrar--google" type="button" data-entrar="google">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="#4285F4" d="M23 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7c2.2-2 3.4-5 3.4-8.6Z"/><path fill="#34A853" d="M12 24c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.5-2-6.4-4.7H1.8v3C3.7 21.5 7.6 24 12 24Z"/><path fill="#FBBC05" d="M5.6 14.7a7.2 7.2 0 0 1 0-4.6v-3H1.8a12 12 0 0 0 0 10.6l3.8-3Z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.2.6 4.4 1.7l3.3-3.3C17.7 1.2 15.1 0 12 0 7.6 0 3.7 2.5 1.8 6.2l3.8 2.9C6.5 6.7 9 4.8 12 4.8Z"/></svg>
+            Continuar com o Google
+          </button>
+        </div>
+      </details>
       <details class="conta__menu" id="conta-menu" hidden>
         <summary>
           <!-- A inicial, e não a fotografia do Google: carregá-la seria contar
@@ -329,7 +342,7 @@
              sessão» e «apagar tudo para sempre» tem de se ver antes do clique. -->
         <section class="painel__bloco painel__bloco--perigo">
           <h3 class="painel__sub">Apagar a conta</h3>
-          <p class="painel__nota">Apaga o email, a ligação ao Google e as praias guardadas na conta.
+          <p class="painel__nota">Apaga a ligação à Apple ou ao Google e as praias guardadas na conta.
             Não há forma de recuperar. As praias guardadas neste aparelho ficam.</p>
           <button class="conta__botao conta__botao--perigo" id="conta-apagar" type="button">Apagar a conta e os dados</button>
         </section>
@@ -340,7 +353,7 @@
     <dialog class="painel painel--curto" id="confirmar" aria-labelledby="confirmar-t">
       <div class="painel__corpo">
         <h2 class="painel__titulo" id="confirmar-t">Apagar a conta e os dados?</h2>
-        <p class="painel__nota" id="confirmar-texto">Isto apaga o email, a ligação ao Google e as praias
+        <p class="painel__nota" id="confirmar-texto">Isto apaga a ligação à Apple ou ao Google e as praias
           guardadas na conta. <strong>Não há forma de recuperar.</strong> As praias guardadas neste
           aparelho ficam.</p>
         <div class="painel__accoes">

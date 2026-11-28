@@ -8,7 +8,7 @@
 
      · o ESQUELETO — o HTML, o CSS, o JavaScript, os ícones e as listas de
        praias, que mudam quando eu publico e não de hora a hora;
-     · e mais NADA. Os pedidos à Open-Meteo e ao Supabase passam por aqui sem
+     · e mais NADA. Os pedidos à Open-Meteo e à conta passam por aqui sem
        serem tocados, como se este ficheiro não existisse. A previsão já tem a
        sua própria cache de 30 minutos no sessionStorage, escrita no app.js,
        que sabe dizer a que horas foi buscada.
@@ -79,7 +79,7 @@ self.addEventListener('fetch', function (e) {
 
   const url = new URL(req.url);
   /* TUDO o que não é deste domínio passa como se este ficheiro não existisse:
-     a Open-Meteo, o Supabase, o que vier. Guardar uma resposta de previsão
+     a Open-Meteo, a conta (Cloudflare), o que vier. Guardar uma resposta de previsão
      aqui seria servir o tempo de ontem sem ninguém dar por isso. */
   if (url.origin !== self.location.origin) return;
 

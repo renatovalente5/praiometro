@@ -37,11 +37,10 @@ Esta versão incorpora as duas críticas. Onde o roteiro anterior e as críticas
 ### Ordem obrigatória do dia 1
 
 **Passo 0 (fora do repositório, e é o que ninguém se lembra depois):**
-Supabase → Authentication → URL Configuration:
-- Site URL: `https://praiometro.pt`
-- Redirect URLs: acrescentar `https://praiometro.pt/**` (com dois asteriscos — `*` só cobre um segmento e as páginas de praia têm dois).
-
-Sem isto, quem carregar em «Entrar» numa página de praia é despejado na homepage silenciosamente (`conta.js:157` envia `location.origin + location.pathname`, que o Supabase descarta se não estiver na lista branca). O Google Cloud **não** é afectado — o `redirect_uri` registado lá é o do Supabase.
+A entrada (Apple e Google, desde 28 nov 2026; o Supabase saiu) volta SEMPRE a `https://praiometro.pt/` — a praia aberta vai e volta dentro do `sessionStorage`, porque nenhum dos dois aceita outro caminho. Esse endereço está registado em dois sítios, e um domínio novo obriga a mexer nos dois:
+- Google Cloud, projecto `praiometro-516111`, cliente «Praiómetro (site)»: URIs de redireccionamento `https://praiometro.pt/` e `http://localhost:4182/`.
+- Apple Developer, Services ID `pt.praiometro.site`: domínio `praiometro.pt`, Return URL `https://praiometro.pt/`.
+E o Worker da conta (`conta/wrangler.jsonc`, `ORIGENS`) tem de deixar o domínio novo ler as respostas.
 
 **Passo 0b:** Search Console, propriedade de **domínio** por DNS TXT. Bing Webmaster Tools por importação do GSC.
 
@@ -771,7 +770,7 @@ As páginas de Outubro têm 10 meses e as de Fevereiro têm 6 — é a **colheit
 
 ## A ordem literal do primeiro dia
 
-1. **Supabase → URL Configuration:** Site URL `https://praiometro.pt`, Redirect URLs `https://praiometro.pt/**`.
+1. **Endereço de regresso da entrada:** `https://praiometro.pt/` no cliente do Google e no Services ID da Apple (ver o Passo 0).
 2. **GSC por DNS TXT** + Bing por importação. Guardar o HTML renderizado de `https://praiometro.pt/` (Inspecção de URL → Testar URL publicado) — é a linha de base.
 3. **`_config.yml`** com o `exclude` completo. Confirmar 404 em `/MODELO.md` e `/MONETIZACAO.md`, que hoje dão **200**.
 4. **`robots.txt`** (versão simplificada) + **`sitemap.xml`** com 2 URLs. Submeter.

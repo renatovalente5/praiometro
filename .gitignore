@@ -27,3 +27,8 @@ movel/ios/
 movel/android/
 movel/dist/
 movel/expo-env.d.ts
+
+# A conta (Worker da Cloudflare)
+conta/node_modules/
+conta/.wrangler/
+conta/.dev.vars

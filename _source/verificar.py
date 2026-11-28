@@ -1096,6 +1096,18 @@ try:
 finally: c.fechar()
 
 print('\n== 5. conta ==')
+# A conta é o Worker da Cloudflare (conta/ no repositório). Aqui não se fala com
+# ele: o que se prova é o que o site faz — não pedir nada sem sessão, trocar a
+# interface com sessão, abrir o Google e a Apple com o endereço certo, e tratar
+# o regresso (limpar o token do endereço, recusar um regresso que não é nosso).
+# Nas partes com sessão a conta aponta para uma porta morta (`pm:api`, que só
+# vale em localhost): os pedidos falham por REDE, e uma falha de rede não pode
+# fechar a sessão de ninguém.
+API_MORTA = 'http://127.0.0.1:9'
+SESSAO = """localStorage.setItem('pm:api', '%s');
+  localStorage.setItem('pm:sessao', JSON.stringify({
+  token:'TOKENDEENSAIOcomQUARENTAeTRESletras_abcdefg', id:'00000000-0000-4000-8000-000000000009',
+  fornecedor:'%s', email:'%s', nome:'%s'}))"""
 c=novo(375,812,True)
 try:
     d=json.loads(c.js("""JSON.stringify({
@@ -1103,12 +1115,12 @@ try:
       menu:!document.getElementById('conta-menu').hidden,
       disponivel:window.Conta.disponivel(),
       sessao:window.Conta.activa(),
-      pedidos:performance.getEntriesByType('resource').filter(function(r){return r.name.indexOf('supabase')>0}).length})"""))
-    # sem sessão o site não pode falar com o Supabase: quem só vê a praia fica anónimo
+      pedidos:performance.getEntriesByType('resource').filter(function(r){return r.name.indexOf('praiometro-conta')>0}).length})"""))
+    # sem sessão o site não pode falar com a conta: quem só vê a praia fica anónimo
     ok = d['pedidos']==0 and not d['sessao'] and not d['menu'] and d['entrar']==d['disponivel']
     print('  sem sessão                   %s  %s' % ('✓' if ok else '✗', json.dumps(d)))
-    if d['pedidos']: erro('sem sessão houve %d pedidos ao Supabase'%d['pedidos'])
-    if d['entrar']!=d['disponivel']: erro('botão Entrar visível=%s mas Google pronto=%s'%(d['entrar'],d['disponivel']))
+    if d['pedidos']: erro('sem sessão houve %d pedidos à conta'%d['pedidos'])
+    if d['entrar']!=d['disponivel']: erro('«Entrar» visível=%s mas entrada possível=%s'%(d['entrar'],d['disponivel']))
     # AS DUAS QUE FALTAVAM. Entravam no `ok` que decide o ✓/✗ impresso e não
     # tinham `erro()` nenhum: o ecrã mostrava ✗ e o processo devolvia 0. À mão
     # ainda se vê; num script — ou numa Action — passa a verde por cima de uma
@@ -1116,48 +1128,119 @@ try:
     if d['sessao']: erro('sem ninguém ter entrado, já há sessão: %r' % d['sessao'])
     if d['menu']: erro('sem sessão, o menu da conta está à vista')
 
-    # com sessão falsa: a interface tem de trocar por completo
-    c.js("""localStorage.setItem('pm:sessao', JSON.stringify({
-      access_token:'x', refresh_token:'y', expira: 4102444800000,
-      id:'00000000-0000-0000-0000-000000000009', email:'a@b.pt', nome:'Zé Teste', foto:''}))""")
+    # O «Entrar» abre os DOIS: a Apple e o Google, com a mesma altura.
+    c.js("document.getElementById('conta-entrar').open = true"); time.sleep(.3)
+    bt=json.loads(c.js("""JSON.stringify([].map.call(document.querySelectorAll('#conta-entrar [data-entrar]'), function(b){
+      var r=b.getBoundingClientRect(); return {f:b.getAttribute('data-entrar'), alto:Math.round(r.height), largo:Math.round(r.width),
+      texto:b.textContent.trim(), visivel:!!b.getClientRects().length}; }))"""))
+    okb = [x['f'] for x in bt]==['apple','google'] and all(x['visivel'] and x['alto']>=44 for x in bt) \
+          and len(set(x['largo'] for x in bt))==1 and 'Apple' in bt[0]['texto'] and 'Google' in bt[1]['texto']
+    print('  Apple e Google               %s  %s' % ('✓' if okb else '✗', json.dumps(bt, ensure_ascii=False)))
+    if not okb: erro('os botões de entrar não são a Apple e o Google, à vista e do mesmo tamanho: %s'%bt)
+    c.js("document.getElementById('conta-entrar').open = false")
+
+    # com sessão: a interface tem de trocar por completo
+    c.js(SESSAO % (API_MORTA, 'google', 'a@b.pt', 'Zé Teste'))
     c.abrir('http://127.0.0.1:%d/'%PORTA, espera=3.0)
     d2=json.loads(c.js("""JSON.stringify({
       entrar:getComputedStyle(document.getElementById('conta-entrar')).display!=='none',
       menu:getComputedStyle(document.getElementById('conta-menu')).display!=='none',
       inicial:document.getElementById('conta-inicial').textContent,
-      nome:document.getElementById('conta-nome').textContent})"""))
-    ok2 = (not d2['entrar']) and d2['menu'] and d2['inicial']=='Z'
+      nome:document.getElementById('conta-nome').textContent,
+      activa:window.Conta.activa()})"""))
+    ok2 = (not d2['entrar']) and d2['menu'] and d2['inicial']=='Z' and d2['activa']
     print('  com sessão                   %s  %s' % ('✓' if ok2 else '✗', json.dumps(d2, ensure_ascii=False)))
     if d2['entrar']: erro('«Entrar» continua visível com sessão aberta (regra [hidden] em falta?)')
-    if not ok2: erro('interface da conta com sessão: %s'%d2)
-    # carregar mesmo em «Entrar» e ver onde se aterra. É o mais longe que se vai
-    # sem escrever a palavra-passe de alguém: se o client_id ou o redirect_uri
-    # estiverem errados, o Google devolve um erro em vez do ecrã de entrada.
-    if c.js("window.Conta.disponivel()") in (True, 'true'):
-        try:
-            c.js("localStorage.clear(); sessionStorage.clear()")
-            c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.0)
-            # O verificador é gravado de forma SÍNCRONA, antes da promessa e antes
-            # da navegação: lê-se aqui, na nossa origem. Depois do salto para o
-            # accounts.google.com o sessionStorage já é o deles, não o nosso.
-            verif = c.js("(function(){ window.Conta.entrar(); return sessionStorage.getItem('pm:pkce') || ''; })()")
-            if len(verif or '') < 40:
-                erro('verificador PKCE não ficou em sessionStorage (%d caracteres)'%len(verif or ''))
-            else:
-                print('  verificador PKCE guardado    ✓  %d caracteres' % len(verif))
-            time.sleep(6.0)
-            destino = c.js("location.origin + location.pathname")
-            ok5 = 'accounts.google.com' in (destino or '')
-            print('  «Entrar» chega ao Google     %s  %s' % ('✓' if ok5 else '✗', destino))
-            if not ok5:
-                erro('«Entrar» não chegou ao Google: %s'%destino)
-        except Exception as e:
-            print('  ⚠ não foi possível testar a ida ao Google (rede?):', e)
-        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.0)
-        c.js("""localStorage.setItem('pm:sessao', JSON.stringify({
-          access_token:'x', refresh_token:'y', expira: 4102444800000,
-          id:'00000000-0000-0000-0000-000000000009', email:'a@b.pt', nome:'Zé Teste', foto:''}))""")
-        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
+    if not ok2: erro('interface da conta com sessão (a conta inalcançável não pode fechá-la): %s'%d2)
+
+    # quem entrou com a Apple não tem nome: o círculo leva a maçã, e não um «?»
+    c.js(SESSAO % (API_MORTA, 'apple', '', ''))
+    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
+    d3=json.loads(c.js("""JSON.stringify({
+      maca:!!document.querySelector('#conta-inicial svg'),
+      nome:document.getElementById('conta-nome').textContent,
+      rotulo:document.querySelector('#conta-menu summary').getAttribute('aria-label')})"""))
+    ok3 = d3['maca'] and d3['nome']=='Conta Apple' and d3['rotulo']=='A tua conta: Conta Apple'
+    print('  com sessão da Apple          %s  %s' % ('✓' if ok3 else '✗', json.dumps(d3, ensure_ascii=False)))
+    if not ok3: erro('conta da Apple sem nome: %s'%d3)
+
+    # uma sessão do tempo do Supabase já não abre nada, e não fica a ocupar lugar
+    c.js("""localStorage.setItem('pm:sessao', JSON.stringify({access_token:'x', refresh_token:'y',
+      expira:4102444800000, id:'00000000-0000-0000-0000-000000000009', email:'a@b.pt', nome:'Zé Teste', foto:''}))""")
+    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
+    d4=json.loads(c.js("JSON.stringify({activa:window.Conta.activa(), guardada:localStorage.getItem('pm:sessao'), entrar:!document.getElementById('conta-entrar').hidden})"))
+    ok4 = (not d4['activa']) and d4['guardada'] is None and d4['entrar']
+    print('  sessão antiga (Supabase)     %s  %s' % ('✓' if ok4 else '✗', json.dumps(d4)))
+    if not ok4: erro('a sessão do Supabase não saiu: %s'%d4)
+
+    # A IDA. Carregar no botão e ler o endereço para onde o browser foi — da
+    # história da navegação, que guarda o pedido mesmo quando a rede o recusa:
+    # assim a prova não depende de este Mac chegar ao Google ou à Apple.
+    volta = 'http%%3A%%2F%%2F127.0.0.1%%3A%d%%2F' % PORTA
+    for fornecedor, inicio, partes in [
+        ('google', 'https://accounts.google.com/o/oauth2/v2/auth?',
+         ['client_id=386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com',
+          'redirect_uri=' + volta, 'response_type=id_token', 'scope=openid%20email%20profile']),
+        ('apple', 'https://appleid.apple.com/auth/authorize?',
+         ['client_id=pt.praiometro.site', 'redirect_uri=' + volta,
+          'response_type=code%20id_token', 'response_mode=fragment'])]:
+        c.js("localStorage.clear(); sessionStorage.clear()")
+        c.abrir('http://127.0.0.1:%d/#Praia%%20de%%20Carcavelos'%PORTA, espera=2.0)
+        c.documentos[:] = []
+        # a mala é gravada de forma SÍNCRONA, antes da navegação: lê-se aqui, na
+        # nossa origem. Depois do salto o sessionStorage já é o deles.
+        mala = json.loads(c.js("""(function(){
+          document.getElementById('conta-entrar').open = true;
+          document.querySelector('[data-entrar=%s]').click();
+          return sessionStorage.getItem('pm:entrada') || 'null'; })()""" % fornecedor) or 'null')
+        time.sleep(3.0)
+        c.cmd('Runtime.evaluate', expression='1')      # drena os eventos que chegaram
+        # O PRIMEIRO pedido para lá: o Google responde ao 127.0.0.1 desta bateria
+        # com um redireccionamento para o erro dele (o endereço de regresso não
+        # está registado), e só o pedido de ida diz o que o site mandou.
+        foi = next((u for u in c.documentos if u.startswith(inicio)), (c.documentos or ['nada'])[-1])
+        okm = bool(mala) and mala.get('fornecedor')==fornecedor and len(mala.get('nonce',''))>=40 \
+              and len(mala.get('estado',''))>=24 and mala.get('volta')=='#Praia%20de%20Carcavelos'
+        oki = foi.startswith(inicio) and all(p in foi for p in partes) and okm \
+              and ('nonce='+mala['nonce']) in foi and ('state='+mala['estado']) in foi
+        print('  «Entrar» com %-6s          %s  %s' % (fornecedor, '✓' if oki else '✗', foi.split('?')[0]))
+        if not okm: erro('a mala da entrada com %s não ficou bem guardada: %s'%(fornecedor, mala))
+        if not oki: erro('a entrada com %s não foi para o endereço certo: %s'%(fornecedor, foi[:300]))
+
+    # O REGRESSO, simulado: o fragmento traz o token, a conta está numa porta
+    # morta. O endereço tem de ficar limpo JÁ (o token não pode ficar no
+    # histórico) e com a praia de antes; e um regresso que não é nosso não entra.
+    def regresso(mala, fragmento):
+        # Na nossa origem para mexer no armazenamento, e depois por uma página
+        # em branco: mudar só o #fragmento é uma navegação dentro do MESMO
+        # documento, e o site não arrancava outra vez — o teste media a página
+        # anterior.
+        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=1.0)
+        c.js("localStorage.clear(); sessionStorage.clear(); localStorage.setItem('pm:api', '%s')" % API_MORTA)
+        if mala:
+            c.js("sessionStorage.setItem('pm:entrada', %s)" % json.dumps(json.dumps(mala)))
+        c.abrir('about:blank', espera=0.3)
+        c.abrir('http://127.0.0.1:%d/#%s'%(PORTA, fragmento), espera=3.5)
+        return json.loads(c.js("""JSON.stringify({hash:location.hash, mala:sessionStorage.getItem('pm:entrada'),
+          activa:window.Conta.activa(), estado:(function(e){ return e.hidden ? '' : e.textContent; })(document.getElementById('conta-erro')),
+          aberto:document.getElementById('conta-entrar').open})"""))
+    mala = {'fornecedor':'apple', 'estado':'E'*32, 'nonce':'N'*43, 'volta':'#Praia%20de%20Carcavelos'}
+    r1 = regresso(mala, 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
+    okr1 = r1['hash']=='#Praia%20de%20Carcavelos' and r1['mala'] is None and not r1['activa'] and 'entrada' in r1['estado'] and r1['aberto']
+    print('  regresso: endereço limpo     %s  %s' % ('✓' if okr1 else '✗', json.dumps(r1, ensure_ascii=False)))
+    if not okr1: erro('o regresso não limpou o endereço ou não avisou a falha: %s'%r1)
+    r2 = regresso(mala, 'id_token=a.b.c&state=OUTRO')
+    okr2 = 'id_token' not in r2['hash'] and not r2['activa'] and 'entrada' in r2['estado']
+    print('  regresso que não é nosso     %s  %s' % ('✓' if okr2 else '✗', json.dumps(r2, ensure_ascii=False)))
+    if not okr2: erro('um regresso com outro state não foi recusado: %s'%r2)
+    r3 = regresso(mala, 'state=' + 'E'*32 + '&error=user_cancelled_authorize')
+    okr3 = r3['hash']=='#Praia%20de%20Carcavelos' and not r3['activa'] and not r3['estado'] and not r3['aberto']
+    print('  desistir não é erro          %s  %s' % ('✓' if okr3 else '✗', json.dumps(r3, ensure_ascii=False)))
+    if not okr3: erro('desistir no ecrã da Apple deu mensagem de erro ou sujou o endereço: %s'%r3)
+
+    c.js("localStorage.clear(); sessionStorage.clear()")
+    c.js(SESSAO % (API_MORTA, 'google', 'a@b.pt', 'Zé Teste'))
+    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
 
     # fila das operações que a rede não deixou cumprir
     d4=json.loads(c.js("""(function(){
@@ -1176,21 +1259,26 @@ try:
     if not ok4: erro('fila de pendentes: %s'%d4)
     c.js("localStorage.removeItem('pm:pendentes')")
 
-    # o menu é um <details>: tem de fechar ao carregar fora e com Escape
-    c.js("document.getElementById('conta-menu').open = true"); time.sleep(.3)
-    c.js("document.body.click()"); time.sleep(.3)
-    fora = c.js("document.getElementById('conta-menu').open")
-    c.js("document.getElementById('conta-menu').open = true"); time.sleep(.3)
-    c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', key='Escape', code='Escape', windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
-    c.cmd('Input.dispatchKeyEvent', type='keyUp', key='Escape', code='Escape', windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
-    time.sleep(.3)
-    esc = c.js("document.getElementById('conta-menu').open")
-    foco = c.js("document.activeElement.tagName")
-    print('  menu fecha fora/Escape       %s  (fora=%s escape=%s foco=%s)'
-          % ('✓' if (fora in (False,'false') and esc in (False,'false')) else '✗', fora, esc, foco))
-    if fora not in (False,'false'): erro('o menu da conta não fecha ao carregar fora')
-    if esc not in (False,'false'): erro('o menu da conta não fecha com Escape')
-    if foco != 'SUMMARY': erro('Escape fechou o menu mas o foco ficou em %s'%foco)
+    # os dois menus da conta são <details>: fecham ao carregar fora e com Escape,
+    # e o foco volta ao botão que os abriu
+    for qual in ['conta-menu', 'conta-entrar']:
+        if qual == 'conta-entrar':
+            c.js("localStorage.removeItem('pm:sessao')")
+            c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.0)
+        c.js("document.getElementById('%s').open = true" % qual); time.sleep(.3)
+        c.js("document.body.click()"); time.sleep(.3)
+        fora = c.js("document.getElementById('%s').open" % qual)
+        c.js("document.getElementById('%s').open = true; document.querySelector('#%s summary').focus()" % (qual, qual)); time.sleep(.3)
+        c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', key='Escape', code='Escape', windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
+        c.cmd('Input.dispatchKeyEvent', type='keyUp', key='Escape', code='Escape', windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
+        time.sleep(.3)
+        esc = c.js("document.getElementById('%s').open" % qual)
+        foco = c.js("document.activeElement.tagName + (document.activeElement.closest('#%s') ? '' : ' fora')" % qual)
+        bom = fora in (False,'false') and esc in (False,'false') and foco == 'SUMMARY'
+        print('  %-12s fecha fora/Esc  %s  (fora=%s escape=%s foco=%s)' % (qual, '✓' if bom else '✗', fora, esc, foco))
+        if fora not in (False,'false'): erro('o %s não fecha ao carregar fora' % qual)
+        if esc not in (False,'false'): erro('o %s não fecha com Escape' % qual)
+        if foco != 'SUMMARY': erro('Escape fechou o %s mas o foco ficou em %s' % (qual, foco))
     c.js("localStorage.clear()")
 finally: c.fechar()
 
@@ -2702,7 +2790,7 @@ try:
     if not d['activo']: erro('o service worker não ficou activo')
     if len(d['caches']) != 1:
         erro('deviam ficar exactamente %d caches e ficaram %s' % (1, d['caches']))
-    intrusos = [u for u in d['urls'] if 'open-meteo' in u or 'supabase' in u]
+    intrusos = [u for u in d['urls'] if 'open-meteo' in u or 'praiometro-conta' in u]
     if intrusos: erro('o service worker guardou PREVISÃO ou CONTA: %s' % intrusos[:3])
     if len(d['urls']) < 10: erro('só %d ficheiros no esqueleto — falta lá coisa' % len(d['urls']))
     # E agora sem rede. O `setCacheDisabled` NÃO é decoração: sem ele, a cache
@@ -2725,7 +2813,7 @@ try:
         erro('sem rede o site abriu SEM ESTILO (fundo %s) — o CSS não veio da cache' % e['fundo'])
     if len(falhas) == antes:
         print('  offline       ✓ abre sem rede, com estilo, %d atalhos e a procura' % e['atalhos'])
-        print('  sem previsão  ✓ %d ficheiros no esqueleto, zero da Open-Meteo ou do Supabase' % len(d['urls']))
+        print('  sem previsão  ✓ %d ficheiros no esqueleto, zero da Open-Meteo ou da conta' % len(d['urls']))
 
     # NA AREIA, HORAS DEPOIS. O sessionStorage é por separador e sobrevive a um
     # recarregar; horas depois, num telemóvel, já não existe. É esse o caso que

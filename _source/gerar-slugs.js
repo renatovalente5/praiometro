@@ -14,7 +14,7 @@
    Por isso o cadeado guarda também a COORDENADA. Se o dia em que o
    OpenStreetMap mexer 30 metros numa praia passar despercebido, parte-se três
    coisas ao mesmo tempo: o favorito de quem a tem no browser, o favorito de
-   quem a tem na conta (a coluna praia_id no Supabase), e a chave deste
+   quem a tem na conta (a coluna praia_id na base da conta), e a chave deste
    ficheiro. O testar-slugs.js falha se qualquer uma das duas mudar.
 
    DESEMPATE: 50 nomes repetem-se — cinco «Praia Fluvial», quatro «Praia dos

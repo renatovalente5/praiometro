@@ -163,15 +163,32 @@ a { color: inherit; }
 .lg-sol { fill: var(--sol); }
 
 /* ========================================================== A CONTA ==== */
-.conta__entrar {
-  display: inline-flex; align-items: center; gap: .45rem; cursor: pointer;
-  font: inherit; font-size: .88rem; font-weight: 600; color: var(--tinta);
+.conta__entrar > summary {
+  list-style: none; display: inline-flex; align-items: center; cursor: pointer;
+  font-size: .88rem; font-weight: 600; color: var(--tinta);
   background: var(--carta); border: 1px solid var(--borda); border-radius: 999px;
-  padding: .5rem .95rem; min-height: 40px;
+  padding: .5rem 1rem; min-height: 40px;
 }
-.conta__entrar:hover { border-color: var(--tinta-3); }
-.conta__entrar[disabled] { opacity: .6; cursor: default; }
-.conta__entrar svg { flex: none; }
+.conta__entrar > summary::-webkit-details-marker { display: none; }
+.conta__entrar > summary:hover, .conta__entrar[open] > summary { border-color: var(--tinta-3); }
+.conta__entrar .conta__corpo { width: min(18.5rem, calc(100vw - 2 * var(--gutter))); gap: .6rem; }
+/* Os dois botões seguem as regras de cada marca — a Apple a preto (branco no
+   escuro), o Google em branco com o «G» de quatro cores — com a mesma altura,
+   o mesmo peso e a Apple primeiro: nenhum parece a escolha secundária. */
+.entrar {
+  display: flex; align-items: center; justify-content: center; gap: .55rem;
+  width: 100%; min-height: 44px; padding: 0 1rem; border-radius: 12px; cursor: pointer;
+  font: inherit; font-size: .95rem; font-weight: 600;
+}
+.entrar svg { flex: none; }
+.entrar[disabled] { opacity: .6; cursor: default; }
+.entrar--apple { background: #000; color: #fff; border: 1px solid #000; }
+.entrar--google { background: #fff; color: #1f1f1f; border: 1px solid #747775; }
+@media (prefers-color-scheme: dark) {
+  .entrar--apple { background: #fff; color: #000; border-color: #fff; }
+  .entrar--google { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+}
+.conta__inicial svg { display: block; }
 .conta__menu > summary { list-style: none; cursor: pointer; display: inline-flex; border-radius: 50%; }
 .conta__menu > summary::-webkit-details-marker { display: none; }
 .conta__inicial {
@@ -187,6 +204,8 @@ a { color: inherit; }
 .conta__quem { display: grid; gap: .1rem; font-size: .9rem; word-break: break-word; }
 .conta__quem span { color: var(--tinta-3); font-size: .84rem; }
 .conta__nota { font-size: .82rem; color: var(--tinta-2); line-height: 1.45; }
+.conta__erro { font-size: .84rem; line-height: 1.4; font-weight: 600; color: #a5281f; }
+@media (prefers-color-scheme: dark) { .conta__erro { color: #ff9b91; } }
 .conta__botao {
   font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer; text-align: left;
   padding: .6rem .8rem; border-radius: 14px; min-height: 44px;

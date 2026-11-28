@@ -6,7 +6,7 @@
 
    Uma coordenada que se mexa parte TRÊS coisas ao mesmo tempo, e nenhuma
    delas dá erro à vista: o favorito guardado no browser de quem já lá esteve,
-   o favorito guardado na conta (o Supabase indexa por essa string), e a chave
+   o favorito guardado na conta (a base da conta indexa por essa string), e a chave
    deste cadeado. Por isso a coordenada é tão intocável como o slug. */
 'use strict';
 const fs = require('fs');

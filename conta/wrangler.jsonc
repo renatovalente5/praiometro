@@ -1,0 +1,26 @@
+{
+  // A conta do Praiómetro: entrar com a Apple ou com o Google, e as praias
+  // guardadas. Publica-se à parte do site (o site é o GitHub Pages).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "praiometro-conta",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-30",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    // Públicos por natureza: são os identificadores que o site manda ao Google
+    // e à Apple. O Worker não precisa de segredo nenhum (ver src/index.js).
+    "GOOGLE_CLIENTE": "386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com",
+    "APPLE_CLIENTE": "pt.praiometro.site",
+    "ORIGENS": "https://praiometro.pt,http://localhost:4182"
+  },
+  "d1_databases": [
+    {
+      // Criada com --jurisdiction eu: os dados ficam guardados na União Europeia.
+      "binding": "DB",
+      "database_name": "praiometro",
+      "database_id": "29bbdeb6-4038-4dbb-8bcc-fd3afb0bcb3c",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

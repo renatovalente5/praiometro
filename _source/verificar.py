@@ -1156,21 +1156,30 @@ try:
       inicial:document.getElementById('conta-inicial').textContent,
       nome:document.getElementById('conta-nome').textContent,
       activa:window.Conta.activa()})"""))
-    ok2 = (not d2['entrar']) and d2['menu'] and d2['inicial']=='Z' and d2['activa']
+    # a letra é a primeira do EMAIL (pedido do Renato, 28 nov), não a do nome
+    ok2 = (not d2['entrar']) and d2['menu'] and d2['inicial']=='A' and d2['nome']=='Zé Teste' and d2['activa']
     print('  com sessão                   %s  %s' % ('✓' if ok2 else '✗', json.dumps(d2, ensure_ascii=False)))
     if d2['entrar']: erro('«Entrar» continua visível com sessão aberta (regra [hidden] em falta?)')
     if not ok2: erro('interface da conta com sessão (a conta inalcançável não pode fechá-la): %s'%d2)
 
-    # quem entrou com a Apple não tem nome: o círculo leva a maçã, e não um «?»
-    c.js(SESSAO % (API_MORTA, 'apple', '', ''))
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
-    d3=json.loads(c.js("""JSON.stringify({
-      maca:!!document.querySelector('#conta-inicial svg'),
-      nome:document.getElementById('conta-nome').textContent,
-      rotulo:document.querySelector('#conta-menu summary').getAttribute('aria-label')})"""))
-    ok3 = d3['maca'] and d3['nome']=='Conta Apple' and d3['rotulo']=='A tua conta: Conta Apple'
-    print('  com sessão da Apple          %s  %s' % ('✓' if ok3 else '✗', json.dumps(d3, ensure_ascii=False)))
-    if not ok3: erro('conta da Apple sem nome: %s'%d3)
+    # A Apple não dá nome: o círculo leva a primeira letra do email, e o menu
+    # mostra o email (o Renato: «devo conseguir ver com que email estou»).
+    # Sem email nenhum (sessões da Apple de antes de o pedirmos), uma
+    # silhueta neutra — nunca a maçã, que não dizia quem tinha entrado.
+    for email, letra, nome in [('x7k2@privaterelay.appleid.com', 'X', 'x7k2@privaterelay.appleid.com'),
+                               ('', '', 'Conta Apple')]:
+        c.js(SESSAO % (API_MORTA, 'apple', email, ''))
+        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
+        d3=json.loads(c.js("""JSON.stringify({
+          letra:document.getElementById('conta-inicial').textContent,
+          silhueta:!!document.querySelector('#conta-inicial svg[data-silhueta]'),
+          svgs:document.querySelectorAll('#conta-inicial svg').length,
+          nome:document.getElementById('conta-nome').textContent,
+          rotulo:document.querySelector('#conta-menu summary').getAttribute('aria-label')})"""))
+        ok3 = d3['letra']==letra and d3['silhueta']==(not letra) and d3['svgs']==(0 if letra else 1) \
+              and d3['nome']==nome and d3['rotulo']=='A tua conta: ' + nome
+        print('  sessão da Apple %-12s %s  %s' % ('com email' if email else 'sem email', '✓' if ok3 else '✗', json.dumps(d3, ensure_ascii=False)))
+        if not ok3: erro('conta da Apple %s: %s' % ('com email' if email else 'sem email', d3))
 
     # uma sessão do tempo do Supabase já não abre nada, e não fica a ocupar lugar
     c.js("""localStorage.setItem('pm:sessao', JSON.stringify({access_token:'x', refresh_token:'y',
@@ -1189,9 +1198,12 @@ try:
         ('google', 'https://accounts.google.com/o/oauth2/v2/auth?',
          ['client_id=386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com',
           'redirect_uri=' + volta, 'response_type=id_token', 'scope=openid%20email%20profile']),
+        # a Apple, com o email pedido, responde por POST: volta à conta (o
+        # Worker), que reencaminha para o site com o token no fragmento
         ('apple', 'https://appleid.apple.com/auth/authorize?',
-         ['client_id=pt.praiometro.site', 'redirect_uri=' + volta,
-          'response_type=code%20id_token', 'response_mode=fragment'])]:
+         ['client_id=pt.praiometro.site',
+          'redirect_uri=https%3A%2F%2Fpraiometro-conta.renato-lima-valente-dcb.workers.dev%2Fentrar%2Fapple',
+          'response_type=code%20id_token', 'response_mode=form_post', 'scope=email'])]:
         c.js("localStorage.clear(); sessionStorage.clear()")
         c.abrir('http://127.0.0.1:%d/#Praia%%20de%%20Carcavelos'%PORTA, espera=2.0)
         c.documentos[:] = []

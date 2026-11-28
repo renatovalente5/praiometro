@@ -4,17 +4,20 @@
    Entrar com a Apple ou com o Google, e as praias guardadas na conta.
 
    SEM SEGREDOS DE NINGUÉM. O site pede ao Google um id_token
-   (response_type=id_token) e à Apple um code + id_token sem scope nenhum,
-   os dois de volta no fragmento do endereço, e manda-o para aqui com o
-   nonce que gerou. Este Worker confere a assinatura com as chaves públicas
-   de quem o emitiu, o emissor, o destinatário (o nosso cliente), a validade
-   e o nonce. Não há client_secret do Google nem chave .p8 da Apple: o código
-   da Apple nem sequer se troca, e por isso não há nada para roubar daqui.
+   (response_type=id_token), de volta no fragmento do endereço, e à Apple um
+   code + id_token com o email (scope=email). Com scope, a Apple só responde
+   por POST (form_post), e um site estático não recebe POSTs: a resposta vem
+   a /entrar/apple, que a devolve ao site no fragmento, sem a abrir. O site
+   manda o id_token para /entrar com o nonce que gerou, e é aí que este
+   Worker confere a assinatura com as chaves públicas de quem o emitiu, o
+   emissor, o destinatário (o nosso cliente), a validade e o nonce. Não há
+   client_secret do Google nem chave .p8 da Apple: o código da Apple nem
+   sequer se troca, e por isso não há nada para roubar daqui.
 
    O QUE SE GUARDA: o identificador (`sub`) que o Google ou a Apple dão, as
    praias, e as sessões — só o resumo SHA-256 do código, nunca o código. O
-   nome e o email que o Google põe no token voltam para o browser, para o
-   menu da conta, e não ficam aqui. Da Apple não se pede nome nem email.
+   email (e o nome, que só o Google dá) vêm no token e voltam para o
+   browser, para o menu da conta; não ficam aqui.
    ============================================================= */
 
 const FORNECEDORES = {
@@ -68,6 +71,7 @@ async function encaminhar(pedido, env, url) {
   const m = pedido.method;
   const c = url.pathname;
   if (c === '/entrar' && m === 'POST') return entrar(pedido, env, url);
+  if (c === '/entrar/apple' && m === 'POST') return regressoDaApple(pedido, env);
   if (c === '/sair' && m === 'POST') return sair(pedido, env);
   if (c === '/favoritos' && m === 'GET') return lerFavoritos(env, await quem(pedido, env));
   if (c === '/favoritos' && m === 'POST') return juntarFavoritos(pedido, env, await quem(pedido, env));
@@ -135,15 +139,41 @@ async function entrar(pedido, env, url) {
       .bind(await resumo(token), linha.id, agora),
   ]);
 
-  /* Só o Google manda nome e email (pedimos `profile email`); da Apple não se
-     pede nada. Vão para o browser e não ficam na base. */
+  /* O email vem no token dos dois (ao Google pedimos `email profile`, à Apple
+     `email`, que pode ser o endereço de reencaminhamento dela); o nome só o
+     Google o dá. Vão para o browser e não ficam na base. */
   const google = nome === 'google';
   return json({
     token,
     id: linha.id,
     fornecedor: nome,
     nome: google && typeof d.name === 'string' ? d.name.slice(0, 120) : '',
-    email: google && typeof d.email === 'string' ? d.email.slice(0, 200) : '',
+    email: typeof d.email === 'string' ? d.email.slice(0, 200) : '',
+  });
+}
+
+/* A Apple volta por POST (form_post) quando se lhe pede o email. Aqui não se
+   abre nem se confere nada: só se passa o state e o id_token (ou o erro) para
+   o fragmento do site, e o resto segue pelo mesmo caminho do Google — o site
+   confere o state com a mala dele e manda o token a /entrar. O `user` (nome e
+   email, só na primeira vez) e o `code` ficam por aqui: o email também vem
+   dentro do token, e o código não se troca. O destino é fixo (SITE): ninguém
+   consegue usar isto para mandar alguém para outro lado. */
+async function regressoDaApple(pedido, env) {
+  const t = await pedido.text();
+  if (t.length > CORPO_MAX) throw new Recusa(413, 'grande');
+  const f = new URLSearchParams(t);
+  const volta = new URLSearchParams();
+  for (const k of ['state', 'id_token', 'error']) {
+    const v = f.get(k);
+    if (v && v.length <= 8000) volta.set(k, v);
+  }
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: String(env.SITE || 'https://praiometro.pt/') + '#' + volta.toString(),
+      'Referrer-Policy': 'no-referrer',
+    },
   });
 }
 

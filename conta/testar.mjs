@@ -101,7 +101,10 @@ ver('o mesmo id_token outra vez é recusado', (await entrar('google', g1)).estad
 const eg2 = await entrar('google', tokenGoogle());
 ver('a mesma pessoa volta à mesma conta', eg2.estado === 200 && eg2.d.id === eg.d.id && eg2.d.token !== eg.d.token);
 const ea = await entrar('apple', tokenApple());
-ver('Apple: entra, sem nome nem email', ea.estado === 200 && ea.d.nome === '' && ea.d.email === '' && ea.d.id !== eg.d.id);
+ver('Apple sem email no token: entra, sem nome nem email', ea.estado === 200 && ea.d.nome === '' && ea.d.email === '' && ea.d.id !== eg.d.id);
+const ea2 = await entrar('apple', tokenApple({ dec: { email: 'x7k2@privaterelay.appleid.com', email_verified: 'true', is_private_email: 'true' } }));
+ver('Apple com email: devolve o email (e nome nenhum), na mesma conta', ea2.estado === 200 && ea2.d.email === 'x7k2@privaterelay.appleid.com'
+  && ea2.d.nome === '' && ea2.d.id === ea.d.id, JSON.stringify({ email: ea2.d.email }));
 ver('o mesmo sub noutro fornecedor é outra conta', (await entrar('apple', tokenApple({ sub: '1001' }))).d.id !== eg.d.id);
 
 const recusas = [
@@ -132,6 +135,32 @@ ver('recusa: fornecedor «__proto__»', (await entrar('__proto__', tokenGoogle()
 ver('recusa: nonce curto', (await entrar('google', { ...tokenGoogle(), nonce: 'curto' })).estado === 400);
 ver('recusa: JSON partido', (await api('/entrar', { metodo: 'POST', corpo: '{partido' })).estado === 400);
 ver('recusa: corpo enorme', (await api('/entrar', { metodo: 'POST', corpo: 'x'.repeat(30000) })).estado === 413);
+
+console.log('\n== regresso da Apple (form_post) ==');
+{
+  const forma = (corpo) => fetch(BASE + '/entrar/apple', { method: 'POST', redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://appleid.apple.com' }, body: corpo });
+  const t = tokenApple();
+  let r = await forma(new URLSearchParams({ state: 'EST4D0', code: 'c.0.abc', id_token: t.id_token,
+    user: JSON.stringify({ email: 'ze@exemplo.pt', name: { firstName: 'Zé', lastName: 'Teste' } }) }).toString());
+  const onde = r.headers.get('location') || '';
+  const frag = new URLSearchParams(onde.split('#')[1] || '');
+  ver('303 para o site, com o state e o id_token no fragmento', r.status === 303 && onde.startsWith(cfg.vars.SITE + '#')
+    && frag.get('state') === 'EST4D0' && frag.get('id_token') === t.id_token, `${r.status} ${onde.slice(0, 60)}…`);
+  ver('o code e o user (nome, email) ficam no Worker', !frag.has('code') && !frag.has('user') && !/Z%C3%A9|exemplo/.test(onde));
+  ver('sem cache e sem Referer', /no-store/.test(r.headers.get('cache-control') || '') && r.headers.get('referrer-policy') === 'no-referrer');
+  r = await forma('state=EST4D0&error=user_cancelled_authorize');
+  const f2 = new URLSearchParams((r.headers.get('location') || '').split('#')[1] || '');
+  ver('desistir: o erro e o state seguem para o site', r.status === 303 && f2.get('error') === 'user_cancelled_authorize' && f2.get('state') === 'EST4D0');
+  r = await forma('state=EST4D0&id_token=' + 'x'.repeat(9000) + '&outra=coisa');
+  const f3 = new URLSearchParams((r.headers.get('location') || '').split('#')[1] || '');
+  ver('valores enormes e campos alheios não passam', r.status === 303 && !f3.has('id_token') && !f3.has('outra') && f3.get('state') === 'EST4D0');
+  ver('corpo enorme: 413', (await forma('x=' + 'y'.repeat(30000))).status === 413);
+  ver('GET /entrar/apple: 404', (await fetch(BASE + '/entrar/apple', { redirect: 'manual' })).status === 404);
+  // e o token que passou por aqui entra mesmo
+  const r2 = await entrar('apple', { nonce: t.nonce, id_token: frag.get('id_token') });
+  ver('o token devolvido entra na conta', r2.estado === 200 && r2.d.id === ea.d.id);
+}
 
 console.log('\n== praias ==');
 const T = eg.d.token, TA = ea.d.token;

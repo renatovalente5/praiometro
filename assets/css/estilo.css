@@ -149,12 +149,21 @@ a { color: inherit; }
 }
 .conta--vazia { min-height: 0; }
 
-.marca { display: grid; gap: clamp(1rem, 3vw, 1.4rem); }
+.marca { display: grid; gap: clamp(1rem, 3vw, 1.4rem); container-type: inline-size; }
 .marca__logo { display: block; height: 30px; width: auto; max-width: calc(100% - 7.5rem); object-fit: contain; object-position: left center; }
 @media (min-width: 600px) { .marca__logo { height: 34px; } }
+/* A pergunta numa linha só, em qualquer ecrã. Na Onest, a frase mede 12,04
+   vezes o tamanho da letra (as letras de reserva, 10,7 a 11,9): dividir a
+   largura da coluna por 12,5 deixa-a caber com folga, e o tamanho acompanha
+   a coluna até aos 44 px. Se um dia não couber, parte em duas linhas
+   equilibradas em vez de sair do ecrã. A primeira declaração é para os
+   browsers sem unidades de contentor (cqi), e faz a mesma conta com a
+   largura do ecrã. */
 .marca__claim {
-  display: block; max-width: 15ch;
-  font-size: clamp(1.9rem, 7.4vw, 2.75rem); font-weight: 800; line-height: 1.04;
+  display: block;
+  font-size: clamp(1.25rem, calc((min(100vw, var(--largura)) - 2 * var(--gutter)) / 12.5), 2.75rem);
+  font-size: clamp(1.25rem, calc(100cqi / 12.5), 2.75rem);
+  font-weight: 800; line-height: 1.04;
   letter-spacing: -.035em; color: var(--tinta); text-wrap: balance;
 }
 /* o logótipo: o arco, o sol e a palavra em contornos */

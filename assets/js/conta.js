@@ -5,15 +5,17 @@
    conta/ do repositório — por HTTP, sem SDK nenhum.
 
    ENTRAR SEM SEGREDOS. O Google devolve um id_token (response_type=id_token)
-   e a Apple um code + id_token, sem scope nenhum; os dois voltam no
-   FRAGMENTO do endereço (#…), que nunca sai do browser — nem o GitHub Pages
-   o vê. Este ficheiro manda o id_token ao Worker com o nonce que gerou ao
-   sair, e é o Worker que confere a assinatura do Google ou da Apple. O
-   «state» impede que um regresso forjado entre por aqui; o nonce amarra o
-   token a esta ida; e o Worker só aceita cada token uma vez.
+   no FRAGMENTO do endereço (#…), que nunca sai do browser — nem o GitHub
+   Pages o vê. A Apple só dá o email a quem o pede (scope=email), e então só
+   responde por POST: a resposta vai ao Worker (/entrar/apple), que a
+   devolve aqui no fragmento, igual à do Google. Este ficheiro manda o
+   id_token ao Worker com o nonce que gerou ao sair, e é o Worker que
+   confere a assinatura do Google ou da Apple. O «state» impede que um
+   regresso forjado entre por aqui; o nonce amarra o token a esta ida; e o
+   Worker só aceita cada token uma vez.
 
    A SESSÃO é um código ao acaso que o Worker dá e de que só guarda o
-   resumo. O nome e o email (só o Google os manda) ficam neste browser, para
+   resumo. O email (e o nome, que só o Google dá) ficam neste browser, para
    o menu da conta.
    ============================================================= */
 (function () {
@@ -27,15 +29,17 @@
   }
 
   /* Os identificadores são públicos por natureza: vão no endereço que se abre.
-     Os dois só aceitam voltar a https://praiometro.pt/ (e o Google também a
-     http://localhost:4182/, para ensaios). */
+     O Google só aceita voltar a https://praiometro.pt/ (e a
+     http://localhost:4182/, para ensaios); a Apple, com o email pedido, volta
+     ao Worker (/entrar/apple), que reencaminha para https://praiometro.pt/. */
   var FORNECEDORES = {
     apple: function (volta, estado, nonce) {
       return 'https://appleid.apple.com/auth/authorize'
         + '?client_id=pt.praiometro.site'
-        + '&redirect_uri=' + encodeURIComponent(volta)
+        + '&redirect_uri=' + encodeURIComponent(API + '/entrar/apple')
         + '&response_type=' + encodeURIComponent('code id_token')
-        + '&response_mode=fragment'
+        + '&response_mode=form_post'
+        + '&scope=email'
         + '&state=' + estado + '&nonce=' + nonce;
     },
     google: function (volta, estado, nonce) {

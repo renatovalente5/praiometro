@@ -1536,12 +1536,20 @@
 
   var C = window.Conta;
 
-  /* A maçã do botão da Apple, para o círculo da conta de quem entrou com ela:
-     a Apple não nos dá nome nenhum, e um «?» no lugar da inicial parecia erro. */
-  var MACA = '<svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>';
+  /* Uma silhueta neutra, só para quando não há email nenhum — as sessões da
+     Apple de antes de lhe pedirmos o email. A maçã esteve aqui e não dizia
+     quem tinha entrado. */
+  var SILHUETA = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" data-silhueta><path fill="currentColor" d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm0 2c-4.4 0-8 2.5-8 5.5V21h16v-1.5c0-3-3.6-5.5-8-5.5Z"/></svg>';
 
   function nomeDe(quem) {
     return quem.nome || quem.email || (quem.fornecedor === 'apple' ? 'Conta Apple' : 'A tua conta');
+  }
+
+  /* A letra do círculo é a primeira do EMAIL, na Apple e no Google: o email é
+     o que diz qual das contas está aberta, e a Apple não dá nome nenhum. */
+  function letraDe(quem) {
+    var base = Array.from((quem.email || quem.nome || '').trim());
+    return base.length ? base[0].toUpperCase() : '';
   }
 
   function desenharConta() {
@@ -1558,8 +1566,9 @@
     if (!quem) { el('conta-menu').open = false; return; }
     var nome = nomeDe(quem);
     var ini = el('conta-inicial');
-    if (quem.fornecedor === 'apple' && !quem.nome) ini.innerHTML = MACA;
-    else ini.textContent = (nome.trim()[0] || '?').toUpperCase();
+    var letra = letraDe(quem);
+    if (letra) ini.textContent = letra;
+    else ini.innerHTML = SILHUETA;
     el('conta-nome').textContent = nome;
     el('conta-email').textContent = quem.email && quem.email !== nome ? quem.email : '';
     el('conta-menu').querySelector('summary').setAttribute('aria-label', 'A tua conta: ' + nome);
@@ -1642,6 +1651,8 @@
     var nome = nomeDe(quem);
     el('perfil-nome').textContent = nome;
     el('perfil-email').textContent = quem.email && quem.email !== nome ? quem.email : '';
+    el('perfil-como').textContent = quem.fornecedor === 'apple' ? 'com esta conta da Apple'
+      : quem.fornecedor === 'google' ? 'com esta conta do Google' : 'com esta conta';
     var n = F.lista().length;
     el('perfil-quantas').textContent = n === 0 ? 'Nenhuma praia guardada'
       : (n === 1 ? '1 praia guardada' : n + ' praias guardadas');

@@ -47,7 +47,13 @@ concurrency:
 jobs:
   medir:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 40 MINUTOS, e as contas são estas, numa noite má: o Overpass até 8 (tem
+    # prazo próprio, mais abaixo), a APA segundos, a bateria até 22 (uma
+    # desistência rápida, o minuto de espera e uma corrida inteira de ~15), a
+    # janela da Open-Meteo 1¼, o modelo segundos. Dá ~32. Estava 30: a corrida
+    # de 7 nov 2026 acabou com 29m55s, a cinco segundos de ser morta pelo tecto
+    # — e um job morto pelo tecto fica vermelho sem defeito nenhum no site.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -88,7 +94,14 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          node _source/actualizar-praias.js --recolher --verificar
+          # OITO MINUTOS, E NEM MAIS UM. O Overpass não tem prazo dele: cada
+          # tentativa espera até 300 s pelos cabeçalhos (o que o `fetch` do
+          # Node dá por omissão), e são quatro tentativas por consulta. A 7 nov
+          # este passo levou 12,5 min a desistir e comeu o tempo da bateria,
+          # que é o que interessa. Numa noite boa leva 5. O `timeout` sai com
+          # 124 quando o prazo acaba (137 se tiver de matar), e isso é «não
+          # consegui perguntar», como o 2.
+          timeout -k 15 480 node _source/actualizar-praias.js --recolher --verificar
           codigo=$?
           set -e
           # O 2 É «NÃO CONSEGUI PERGUNTAR», e não «a lista divergiu».
@@ -97,7 +110,10 @@ jobs:
           # nesse caso que a lista tinha divergido do OpenStreetMap. É uma
           # acusação a dados que ninguém chegou a comparar, e manda alguém
           # procurar uma divergência que não existe.
-          if [ "$codigo" = "2" ]; then
+          if [ "$codigo" = "124" ] || [ "$codigo" = "137" ]; then
+            echo "::warning::O Overpass não respondeu em 8 minutos — a lista não foi comparada."
+            echo '⚠️ O Overpass não respondeu em 8 minutos; lista por comparar.' >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$codigo" = "2" ]; then
             echo "::warning::O Overpass não respondeu — a lista não foi comparada."
             echo '⚠️ O Overpass não respondeu; lista por comparar.' >> "$GITHUB_STEP_SUMMARY"
           elif [ "$codigo" != "0" ]; then
@@ -106,8 +122,11 @@ jobs:
           else
             echo '✅ A lista de praias bate certo com o OpenStreetMap.' >> "$GITHUB_STEP_SUMMARY"
           fi
-          # A recolha altera o _source/osm-praias.json; não se commita daqui.
-          git checkout -- _source/osm-praias.json || true
+          # NÃO HÁ NADA A REPOR. O _source/osm-praias.json que a recolha
+          # escreve está no .gitignore — é uma descarga, não uma fonte — e este
+          # workflow só pode ler o repositório. Estava aqui um `git checkout`
+          # dele que falhou em todas as corridas («pathspec did not match»),
+          # escondido por um `|| true`: o ficheiro nunca foi seguido pelo git.
 
       # A LISTA OFICIAL DA APA. É a que diz QUAIS as praias que existem — o
       # OpenStreetMap só diz onde estão e como se chamam. Vive aqui pela mesma

@@ -764,10 +764,54 @@ else:
     _magro = json.dumps([{'n': a.get('ne') or a['n'], 'co': a['co'],
                           'la': a['la'], 'lo': a['lo']}
                          for a in _aguas], ensure_ascii=False)
+    # A LISTA DE REFERÊNCIA VEM DO DISCO, e não de um `fetch` da própria
+    # página: esta secção pergunta à página e confere as respostas contra a
+    # lista, e se as duas viessem do mesmo pedido, uma página sem lista dava uma
+    # referência sem lista também — ou um `fetch` que rebentava e levava a
+    # bateria com ele. É o ficheiro que o servidor serve, pela mesma ordem, e é
+    # essa ordem que o `data-i` das sugestões conta. (A secção 3 já fazia assim.)
+    _ref2b = [{'n': p['n'], 'a': p.get('a') or '', 'la': p['la'], 'lo': p['lo']}
+              for p in json.load(open(os.path.join(RAIZ, 'data', 'praias.json'),
+                                      encoding='utf8'))]
+
+    class _ProcuraMorta(Exception):
+        """A procura não responde. O erro já ficou registado; o resto da secção
+        mediria o vazio, e daria três falhas com nomes diferentes para uma causa."""
+
     c = novo(1280, 900, False)
     try:
+        c.js('window.__ref2b = %s; 1' % json.dumps(_ref2b, ensure_ascii=False))
+        # A PROCURA TEM DE ESTAR VIVA ANTES DE SE CONTAR O QUE ELA DEVOLVE.
+        # =============================================================
+        # Era a guarda cega desta secção: sem a lista de praias na página,
+        # NENHUMA procura dá sugestões, o tecto mede 0, os 761 nomes caem todos
+        # em «ambíguos» (0 sugestões chega a um tecto de 0) e a primeira linha
+        # dizia «✓ os 761 encontram a praia certa». Pergunta-se primeiro pelo
+        # nome de uma praia que está no ficheiro, que tem de aparecer, e
+        # espera-se por ela: a lista chega por um `fetch`, e o arranque de um
+        # runner pode ser lento — um vermelho por pressa seria outro defeito.
+        _sonda, _t0, _viva = _ref2b[0]['n'], time.time(), 0
+        while time.time() - _t0 < 15:
+            _viva = c.js(r"""(function(){ var cx = document.getElementById('procura');
+              if (!cx) return -1;
+              cx.focus(); cx.value = %s;
+              cx.dispatchEvent(new Event('input', {bubbles:true}));
+              return document.querySelectorAll('#sugestoes .sugestao[data-i]').length; })()"""
+              % json.dumps(_sonda, ensure_ascii=False)) or 0
+            if _viva > 0:
+                break
+            time.sleep(.25)
+        if _viva <= 0:
+            _rede = sorted(set(f.get('erro') or '?' for f in getattr(c, 'falhas_de_rede', [])))
+            erro('a procura não deu nenhuma sugestão para %r em 15 s, e é o nome de uma praia '
+                 'do data/praias.json: a página ficou sem a lista de praias, ou a procura '
+                 'partiu-se (%s; o ecrã diz %r)'
+                 % (_sonda, 'não há caixa de procura' if _viva < 0 else
+                    ('falhas de rede: ' + ', '.join(_rede)) if _rede else 'sem falhas de rede',
+                    c.js("(document.getElementById('procura-estado')||{}).textContent||''")))
+            raise _ProcuraMorta()
         d = json.loads(c.js(r"""(async function(){
-          var praias = await (await fetch('/data/praias.json')).json();
+          var praias = window.__ref2b;
           var aguas = %s;
           var caixa = document.getElementById('procura');
           var lista = document.getElementById('sugestoes');
@@ -776,6 +820,11 @@ else:
              O app.js corta em oito, mas escrever «8» aqui era prender este
              teste a um número que vive noutro ficheiro: no dia em que lá
              mudasse, isto passava a mentir sem ninguém mexer nele. Mede-se. */
+          /* O QUE A PROCURA PROMETE de cada sugestão: cada palavra escrita
+             está no nome dela, ou num dos seus nomes oficiais. É com isto que
+             se confere a ambiguidade, lá em baixo. */
+          function limpa(s){ return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+            .toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
           var tecto = 0, res = [];
           for (var i = 0; i < aguas.length; i++) {
             caixa.focus(); caixa.value = aguas[i].n;
@@ -788,10 +837,16 @@ else:
               var d = km(aguas[i].la, aguas[i].lo, p.la, p.lo);
               if (d < perto) { perto = d; alias = !!its[j].querySelector('.sugestao__alias'); }
             }
+            var termos = limpa(aguas[i].n).split(' ');
+            var homonimas = its.length > 0 && its.every(function(x){
+              var q = praias[+x.dataset.i];
+              var b = q ? limpa(q.n + ' ' + q.a) : '';
+              return termos.every(function(t){ return b.indexOf(t) !== -1; });
+            });
             if (its.length > tecto) tecto = its.length;
             res.push({ n: aguas[i].n, co: aguas[i].co, quantas: its.length,
-                       perto: perto, alias: alias,
-                       deu: its.slice(0,3).map(function(x){ return praias[+x.dataset.i].n; }) });
+                       perto: perto, alias: alias, homonimas: homonimas,
+                       deu: its.slice(0,3).map(function(x){ return (praias[+x.dataset.i]||{}).n; }) });
           }
           /* A MEDIDA É 4 km, a mesma com que o actualizar-balneares.js decide
              que uma água balnear oficial «já está no site». Este teste tem de
@@ -810,8 +865,13 @@ else:
                garantir que a certa cabe nas primeiras. Quem escreve «prainha»
                tem de acrescentar uma palavra, e isso não é um defeito do site
                — é o que o nome dá. Distingue-se de uma ausência a sério pelo
-               que a lista devolveu: cheia é escolha a mais, curta é falta. */
-            (r.quantas >= tecto ? ambiguos : maus).push(r);
+               que a lista devolveu: cheia é escolha a mais, curta é falta.
+               E CHEIA DE HOMÓNIMAS, não cheia de qualquer coisa. Uma procura
+               que devolvesse oito praias sem relação com o que se escreveu
+               também enchia a lista, e caía aqui com os 761 — o mesmo ✓ cego
+               da página sem lista, por outro caminho. E com tecto 0 nada
+               está cheio: 0 sugestões não chegam a ser ambiguidade. */
+            (tecto > 0 && r.quantas >= tecto && r.homonimas ? ambiguos : maus).push(r);
           }
           return JSON.stringify({ total: aguas.length, tecto: tecto,
                                   maus: maus.slice(0, 12), quantos: maus.length,
@@ -820,6 +880,9 @@ else:
         })()""" % _magro))
         if d is None:
             semMedida('a procura pelos nomes oficiais não devolveu nada')
+        elif not d['tecto']:
+            erro('nenhum dos %d nomes oficiais deu uma única sugestão (tecto 0): não há nada '
+                 'que conte como «encontrado»' % d['total'])
         elif d['quantos']:
             erro('%d dos %d nomes oficiais não encontram a praia: %s'
                  % (d['quantos'], d['total'],
@@ -836,7 +899,7 @@ else:
         # pessoa não pediu — e ela fecha a lista a pensar que o site não tem a
         # dela. O alias explica o salto.
         alvo = json.loads(c.js(r"""(async function(){
-          var praias = await (await fetch('/data/praias.json')).json();
+          var praias = window.__ref2b;
           var p = praias.filter(function(x){ return x.a; })[0];
           if (!p) return JSON.stringify(null);
           var nome = p.a.split(' · ')[0];
@@ -867,7 +930,7 @@ else:
         # praias com muitos nomes oficiais deixam de ganhar a sua própria
         # procura — que é precisamente o defeito.
         ordem = json.loads(c.js(r"""(async function(){
-          var praias = await (await fetch('/data/praias.json')).json();
+          var praias = window.__ref2b;
           function limpa(s){ return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'')
             .toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
           var conta = {};
@@ -910,6 +973,8 @@ else:
         else:
             print('  o porquê         ✓ escrever %r mostra %r com «%s» ao lado'
                   % (alvo['escrito'], alvo['cartao'], alvo['alias']))
+    except _ProcuraMorta:
+        pass    # o erro já ficou registado lá em cima, com o que o ecrã dizia
     finally: c.fechar()
 
 print('\n== 3. praia de rio (sem dados de mar) ==')
@@ -1965,9 +2030,17 @@ else:
 def _mm(mm):
     E = """
     (function(){var t=setInterval(function(){ if(!window.Modelo||!window.Modelo.avaliarDia) return;
-      clearInterval(t); var o=window.Modelo.avaliarDia,n=0;
+      clearInterval(t); var o=window.Modelo.avaliarDia, primeiro=null;
+      /* PELO DIA, como no _chuva lá em cima, e não pela primeira chamada de
+         sempre. Estava `n++===0`: quando o escolherPraia carrega outra vez no
+         atalho (a previsão chegou tarde à primeira), o cartão desenha-se de
+         novo, o modelo corre outra vez, e o segundo desenho saía LIMPO — com a
+         probabilidade verdadeira no ecrã. Num dia seco isso era «0,8 mm e a
+         chuva não leva marca»: chumbou assim a 1, 5 e 6 nov 2026, sem defeito
+         nenhum no site. */
       window.Modelo.avaliarDia=function(){var r=o.apply(this,arguments);
-        if(n++===0&&r&&r.partes&&r.partes[0]&&r.partes[0].d){
+        if(primeiro===null) primeiro=arguments[3];
+        if(arguments[3]===primeiro&&r&&r.partes&&r.partes[0]&&r.partes[0].d){
           window.__mmEnxertado=true;
           r.partes[0].d.mm=%s;
           /* e a PROBABILIDADE baixa: num dia de chuva o rácio do factor já é
@@ -2052,11 +2125,23 @@ elif baixo.get('diaAberto') != 0 or alto.get('diaAberto') != 0:
     semMedida('o dia aberto é o %s/%s e o enxerto só agiu no primeiro — '
               'o que está no ecrã não é o que foi enxertado'
               % (baixo.get('diaAberto'), alto.get('diaAberto')))
+elif any(x.get('prob') is None or abs(x['prob'] - 5) > 0.5 for x in (baixo, alto)):
+    # O ECRÃ TEM DE MOSTRAR O ENXERTO, e é a única prova de que mostra. A
+    # bandeira diz que o enxerto correu; não diz que foi o desenho dele que
+    # ficou no ecrã. Faltava esta, e a 1, 5 e 6 nov a linha dizia a
+    # probabilidade VERDADEIRA (0 %, 32 %) — o cartão tinha sido desenhado
+    # outra vez sem enxerto. Num dia seco isso chumbava o limiar; num dia de
+    # chuva dava-lhe um ✓ que era da chuva verdadeira, e não dos 0,8 mm.
+    semMedida('o ecrã não mostra o enxerto: a linha da chuva diz %s %% / %s %% e o '
+              'enxerto pôs 5 %% — o limiar dos milímetros fica por medir hoje'
+              % (baixo.get('prob'), alto.get('prob')))
 else:
+    medido03 = True
     if baixo['marcada'] and (baixo.get('racio') is None or baixo['racio'] < 0.40):
         semMedida('a 0,3 mm a linha da chuva marca-se pelo RÁCIO (%s %% de '
                   'probabilidade, rácio %.2f) — o limiar dos milímetros fica por '
                   'medir hoje' % (baixo.get('prob'), baixo.get('racio') or 0))
+        medido03 = False
     elif baixo['marcada']:
         erro('0,3 mm previstos e a chuva já leva marca — o limiar medido é 0,5 '
              '(probabilidade %s %%, rácio %.2f, portanto não foi por aí)'
@@ -2066,7 +2151,9 @@ else:
              'casos (probabilidade %s %%, rácio %.2f)'
              % (alto.get('prob'), alto.get('racio') or 0))
     if len(falhas) == antes:
-        print('  0,5 mm        ✓ 0,3 mm não marca, 0,8 mm marca, sem veto nenhum')
+        # Só se diz o que se mediu: com o 0,3 por medir, o ✓ é só do 0,8.
+        print('  0,5 mm        ✓ %s0,8 mm marca, sem veto nenhum'
+              % ('0,3 mm não marca, ' if medido03 else ''))
 
 print('\n== 6g. a maré ==')
 # SÓ HORAS, e é uma decisão medida: os metros desta fonte não se podem mostrar

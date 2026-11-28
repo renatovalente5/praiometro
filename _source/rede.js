@@ -46,12 +46,29 @@ const DA_REDE = /fetch failed|ConnectTimeout|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONN
    nosso, e tem de continuar a pintar o CI de vermelho. */
 const RECUSA = /corpo n[ãa]o [ée] JSON|limit exceeded|Minutely API|Hourly API|Daily API|too many requests|rate.?limit|quota/i;
 
+/* E A REDE QUE FALHA DEPOIS DOS CABEÇALHOS.
+   =============================================================
+   O «fetch failed» só cobre a espera pelos cabeçalhos. Quando eles chegam e o
+   corpo pára, ou a ligação cai a meio dele, quem atira é o `r.json()` ou o
+   `r.text()`, e o que atira é `TypeError: terminated`, com o motivo na `cause`:
+   `BodyTimeoutError: Body Timeout Error` ou `SocketError: other side closed`.
+   Nada disso casava: saía com 1, e no `testar-praias.js` (que lê o corpo com
+   `r.text()`) pintava a bateria de vermelho por uma ligação que caiu. O
+   Overpass, que manda respostas de megabytes aos bocados, é onde mais calha.
+   Provado com servidores que falham de propósito: `_source/testar-rede.js`.
+
+   O «terminated» vai ANCORADO, e é a única palavra aqui que precisa: solta,
+   casava com «Unterminated string in JSON», que é o que diz um ficheiro NOSSO
+   estragado — e isso tem de continuar vermelho. O `AbortSignal.timeout()` atira
+   «The operation was aborted due to timeout», que também é rede. */
+const A_MEIO = /^terminated$|Body Timeout|Headers Timeout|other side closed|aborted due to timeout|UND_ERR_(SOCKET|BODY_TIMEOUT|HEADERS_TIMEOUT|CONNECT_TIMEOUT)/i;
+
 function eDaRede(e) {
   let x = e, voltas = 0;
   while (x && voltas++ < 5) {
-    if (DA_REDE.test(String(x.message || x))) return true;
-    if (RECUSA.test(String(x.message || x))) return true;
-    if (x.code && DA_REDE.test(String(x.code))) return true;
+    const m = String(x.message || x);
+    if (DA_REDE.test(m) || RECUSA.test(m) || A_MEIO.test(m)) return true;
+    if (x.code && (DA_REDE.test(String(x.code)) || A_MEIO.test(String(x.code)))) return true;
     x = x.cause;
   }
   return false;

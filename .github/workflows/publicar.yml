@@ -76,6 +76,9 @@ jobs:
           node _source/testar-favoritos.js
           node _source/testar-slugs.js
           node _source/testar-metodologia.js
+          # Rede a falhar a sério, contra servidores locais: decide se a
+          # bateria nocturna pinta de vermelho ou deixa um aviso.
+          node _source/testar-rede.js
           node _source/gerar-nortada.js --verificar
           node _source/gerar-praias.js --verificar
           # A região de cada praia é derivada do concelho, e não escrita à mão:

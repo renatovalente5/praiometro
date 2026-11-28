@@ -32,7 +32,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { morrer } = require('./rede.js');
+const { morrer, eDaRede } = require('./rede.js');
 
 const RAIZ = path.dirname(__dirname);
 const PRAIAS = path.join(RAIZ, 'data', 'praias.json');
@@ -143,21 +143,26 @@ const ESPELHOS = [
 ];
 
 async function umaConsulta(q, n) {
-  let ultimo = null;
-  for (let volta = 0; volta < 4; volta++) {
+  const VOLTAS = 4;
+  for (let volta = 0; volta < VOLTAS; volta++) {
     const url = ESPELHOS[volta % ESPELHOS.length];
     try {
       return await pedir(url, q, n);
     } catch (e) {
-      ultimo = e;
-      const transitorio = /respost(a|as) (429|50[0-4])|fetch failed|aviso|zero elementos/.test(e.message);
-      if (!transitorio) throw e;
+      /* Tenta-se outra vez o que o rede.js chama rede — e não uma lista à
+         parte, que já tinha divergido dele: um corpo que parava a meio
+         («terminated») desistia à primeira. Mais as duas maneiras de o
+         Overpass dizer que não conseguiu, que vêm com HTTP 200. */
+      const transitorio = eDaRede(e) || /aviso|zero elementos/.test(e.message);
+      /* DEPOIS DA ÚLTIMA NÃO SE ESPERA. Esperava-se, e o registo dizia «outra
+         vez em 60s» antes de desistir sem tentar outra vez nenhuma: um minuto
+         deitado fora numa noite em que o Overpass já tinha gastado doze. */
+      if (!transitorio || volta === VOLTAS - 1) throw e;
       const espera = 15 * (volta + 1);
       console.log(`   consulta ${n}: ${e.message.slice(0, 70)} — outra vez em ${espera}s`);
       await new Promise((r) => setTimeout(r, espera * 1000));
     }
   }
-  throw ultimo;
 }
 
 async function pedir(url, q, n) {

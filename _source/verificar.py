@@ -35,6 +35,22 @@ class Q(http.server.SimpleHTTPRequestHandler):
     timeout = 20
     protocol_version = 'HTTP/1.0'
     def log_message(self,*a): pass
+    def translate_path(self, path):
+        """AS PÁGINAS DE PRAIA NÃO EXISTEM NA RAIZ DO REPOSITÓRIO: são geradas
+        no _site/ pelo _build/gerar.js, uma por praia, em /<slug>/. Aqui
+        serve-se a entrada para qualquer /<slug>/ do cadeado — é exactamente o
+        que o service worker faz sem rede, e é o app.js que lê a praia do
+        caminho. O <head> das páginas geradas mede-se contra o _site/ (secções
+        1b, 6f e 8)."""
+        p = path.split('?', 1)[0].split('#', 1)[0]
+        m = re.match(r'^/([a-z0-9]+(?:-[a-z0-9]+)*)/?$', p)
+        if m and m.group(1) in SLUG_ID:
+            return os.path.join(RAIZ, 'index.html')
+        return super().translate_path(path)
+# O cadeado dos endereços: slug -> coordenada, e coordenada -> slug.
+_cadeado = json.load(open(os.path.join(RAIZ, '_build', 'dados', 'slugs.json'), encoding='utf8'))
+SLUG_ID = {v['slug']: k for k, v in _cadeado.items()}
+ID_SLUG = {k: v['slug'] for k, v in _cadeado.items()}
 PORTA=livre()
 srv=http.server.ThreadingHTTPServer(('127.0.0.1',PORTA),
                                     lambda *a,**k: Q(*a,directory=RAIZ,**k))
@@ -530,6 +546,153 @@ for w,h,mob,rot in [(375,812,True,'telemóvel 375'),(1280,900,False,'computador 
         if con: erro('%s contraste: %s'%(rot,con))
         if con2: erro('%s contraste (com um bloco aberto): %s'%(rot,con2))
     finally: c.fechar()
+
+print('\n== 1b. o endereço de cada praia ==')
+# Desde 28 nov 2026 cada praia é uma página: praiometro.pt/praia-do-furadouro/.
+# O que tem de ser verdade, e que nenhuma outra secção vê:
+#   · abrir o endereço abre ESSA praia, e não a última que se viu;
+#   · os endereços antigos (/#Praia%20do%20Furadouro, com @coordenada quando o
+#     nome se repete) passam para o novo logo ao abrir, antes da previsão;
+#   · escolher uma praia escreve o endereço novo, e o título do separador é o
+#     <title> da página gerada para ela;
+#   · um fragmento estragado (#100%) não deita a lista de praias abaixo.
+# A praia lê-se pelo `#procura` — o escolher() escreve lá o nome logo ao
+# começar, antes de ir à rede — e, quando o nome não chega (as duas «Praia do
+# Barril»), pelo `pm:praia`, que só se escreve com a previsão no ecrã.
+import html as _html, urllib.parse as _up
+
+def _esperar(c, expr, limite=12.0):
+    t0 = time.time()
+    while time.time() - t0 < limite:
+        try:
+            v = c.js(expr)
+            if v: return v
+        except Exception:
+            pass
+        time.sleep(.25)
+    return None
+
+def _titulo_gerado(slug):
+    """O <title> da página gerada, lido do _site/: é contra ELE que o título do
+    separador se mede, e não contra uma terceira cópia da regra."""
+    f = os.path.join(RAIZ, '_site', slug, 'index.html')
+    if not os.path.exists(f):
+        return None
+    m = re.search(r'<title>([^<]*)</title>', open(f, encoding='utf8').read())
+    return _html.unescape(m.group(1)) if m else None
+
+_LER = ("JSON.stringify({caminho: location.pathname, hash: location.hash, titulo: document.title,"
+        " caixa: (document.getElementById('procura')||{}).value || '',"
+        " estado: (document.getElementById('procura-estado')||{}).textContent || '',"
+        " guardada: (function(){try{return JSON.parse(localStorage.getItem('pm:praia')||'{}').id||'';}"
+        "catch(e){return '';}})()})")
+_FURADOURO = '40.8752,-8.6768'
+if not os.path.isdir(os.path.join(RAIZ, '_site')):
+    erro('falta o _site/ — correr `node _build/gerar.js` antes da bateria')
+c = novo(1280, 900, False)
+try:
+    slugF = ID_SLUG[_FURADOURO]
+    # 1. Abre ESSA praia, e não a última vista: vê-se primeiro outra.
+    antes = len(falhas)
+    escolherPraia(c, 0)
+    c.abrir('http://127.0.0.1:%d/%s/' % (PORTA, slugF), espera=1.5)
+    _esperar(c, "document.getElementById('procura').value === 'Praia do Furadouro'")
+    d = json.loads(c.js(_LER))
+    if d['caixa'] != 'Praia do Furadouro' or d['caminho'] != '/%s/' % slugF or d['hash']:
+        erro('/%s/ não abriu a Praia do Furadouro: %s' % (slugF, d))
+    else:
+        print('  endereço novo   ✓ /%s/ abre a Praia do Furadouro, e não a última vista' % slugF)
+    # 2. Com a previsão no ecrã, o título do separador é o da página gerada.
+    if _esperar(c, "(JSON.parse(localStorage.getItem('pm:praia')||'{}').id||'') === %s"
+                % json.dumps(_FURADOURO), 40.0):
+        d = json.loads(c.js(_LER))
+        esperado = _titulo_gerado(slugF)
+        if d['titulo'] != esperado:
+            erro('o título do separador é %r, e o da página gerada é %r' % (d['titulo'], esperado))
+        else:
+            print('  título          ✓ %r, igual ao da página gerada' % d['titulo'])
+    else:
+        semMedida('a previsão do Furadouro não chegou: título do separador por medir')
+
+    # 3. O endereço antigo passa para o novo SEM esperar pela previsão. Corta-se
+    #    a Open-Meteo e limpa-se a cache e a reserva: assim a previsão falha, e a
+    #    única coisa que pode mudar o endereço é a conversão do arranque — com a
+    #    previsão a chegar, o escolher() escrevia-o e o teste passava sem ela.
+    c.js("Object.keys(sessionStorage).forEach(function(k){if(k.indexOf('pm:')===0)sessionStorage.removeItem(k);});"
+         "Object.keys(localStorage).forEach(function(k){if(k.indexOf('pm:g:')===0)localStorage.removeItem(k);});")
+    c.cmd('Network.enable')
+    c.cmd('Network.setBlockedURLs', urls=['*open-meteo.com*'])
+    try:
+        c.abrir('http://127.0.0.1:%d/#Praia%%20do%%20Furadouro' % PORTA, espera=0.8)
+        _esperar(c, "(document.getElementById('procura-estado')||{}).textContent"
+                    ".indexOf('previsão') >= 0", 10.0)
+        d = json.loads(c.js(_LER))
+    finally:
+        c.cmd('Network.setBlockedURLs', urls=[])
+    if d['caminho'] != '/%s/' % slugF or d['hash'] or d['caixa'] != 'Praia do Furadouro':
+        erro('o endereço antigo /#Praia%%20do%%20Furadouro não passou para /%s/: %s' % (slugF, d))
+    elif 'previsão' not in d['estado']:
+        erro('com a Open-Meteo cortada a previsão devia ter falhado, e o ecrã diz %r — '
+             'o teste não provou nada' % d['estado'])
+    else:
+        print('  endereço antigo ✓ /#Praia%%20do%%20Furadouro passa para /%s/, mesmo sem previsão' % slugF)
+
+    # 4. Nome repetido, com a coordenada: a ÚLTIMA do ficheiro, para o nome
+    #    sozinho (que cai na primeira) não poder acertar por acaso.
+    _rep = {}
+    for p in json.load(open(os.path.join(RAIZ, 'data', 'praias.json'), encoding='utf8')):
+        _rep.setdefault(p['n'], []).append('%.4f,%.4f' % (p['la'], p['lo']))
+    _nome, _ids = 'Praia dos Pescadores', _rep.get('Praia dos Pescadores', [])
+    if len(_ids) < 2:
+        erro('o teste precisa de uma «Praia dos Pescadores» repetida, e há %d' % len(_ids))
+    else:
+        alvo = _ids[-1]
+        c.abrir('http://127.0.0.1:%d/#%s@%s' % (PORTA, _up.quote(_nome, safe="-_.!~*'()"), alvo), espera=0.8)
+        _esperar(c, "location.pathname === %s" % json.dumps('/%s/' % ID_SLUG[alvo]))
+        d = json.loads(c.js(_LER))
+        if d['caminho'] != '/%s/' % ID_SLUG[alvo]:
+            erro('/#%s@%s devia ir para /%s/ e foi para %s' % (_nome, alvo, ID_SLUG[alvo], d['caminho']))
+        else:
+            print('  nome repetido   ✓ a coordenada leva à /%s/, e não à primeira do ficheiro'
+                  % ID_SLUG[alvo])
+
+    # 5. As duas do mesmo nome no mesmo concelho: o lado leva à certa.
+    _leste = '37.0852,-7.6633'
+    c.abrir('http://127.0.0.1:%d/%s/' % (PORTA, ID_SLUG[_leste]), espera=1.0)
+    if _esperar(c, "(JSON.parse(localStorage.getItem('pm:praia')||'{}').id||'') === %s"
+                % json.dumps(_leste), 40.0):
+        print('  mesmo concelho  ✓ /%s/ abre a de %s' % (ID_SLUG[_leste], _leste))
+    else:
+        d = json.loads(c.js(_LER))
+        if d['caixa'] != 'Praia do Barril':
+            erro('/%s/ não abriu a Praia do Barril: %s' % (ID_SLUG[_leste], d))
+        else:
+            semMedida('a previsão da Praia do Barril não chegou: qual das duas abriu, por medir')
+
+    # 6. Um `%` solto no fragmento rebentava o decodeURIComponent dentro do
+    #    carregamento da lista, e a página dizia que não tinha praias.
+    c.abrir('http://127.0.0.1:%d/#100%%' % PORTA, espera=2.5)
+    d = json.loads(c.js(_LER))
+    if 'lista de praias' in d['estado']:
+        erro('o fragmento #100%% deitou a lista abaixo: %r' % d['estado'])
+    else:
+        print('  fragmento mau   ✓ #100% não deita a lista abaixo')
+
+    # 7. Escolher uma praia escreve o endereço novo e o título da página dela.
+    c.abrir('http://127.0.0.1:%d/' % PORTA, espera=1.5)
+    if escolherPraia(c, 1) is not None:
+        quem = c.js("document.querySelectorAll('.atalho')[1].dataset.id")
+        d = json.loads(c.js(_LER))
+        esp = '/%s/' % ID_SLUG.get(quem, '?')
+        if d['caminho'] != esp or d['hash']:
+            erro('escolher %s deixou o endereço em %s%s, e devia ser %s' % (quem, d['caminho'], d['hash'], esp))
+        elif d['titulo'] != _titulo_gerado(ID_SLUG.get(quem, '?')):
+            erro('escolher %s deixou o título %r, e a página gerada diz %r'
+                 % (quem, d['titulo'], _titulo_gerado(ID_SLUG.get(quem, '?'))))
+        else:
+            print('  escolher        ✓ o atalho escreve %s e o título dela' % esp)
+finally:
+    c.fechar()
 
 print('\n== 2. teclado na procura ==')
 c=novo(1280,900,False)
@@ -1205,7 +1368,7 @@ try:
           'redirect_uri=https%3A%2F%2Fpraiometro-conta.renato-lima-valente-dcb.workers.dev%2Fentrar%2Fapple',
           'response_type=code%20id_token', 'response_mode=form_post', 'scope=email'])]:
         c.js("localStorage.clear(); sessionStorage.clear()")
-        c.abrir('http://127.0.0.1:%d/#Praia%%20de%%20Carcavelos'%PORTA, espera=2.0)
+        c.abrir('http://127.0.0.1:%d/praia-de-carcavelos/'%PORTA, espera=2.0)
         c.documentos[:] = []
         # a mala é gravada de forma SÍNCRONA, antes da navegação: lê-se aqui, na
         # nossa origem. Depois do salto o sessionStorage já é o deles.
@@ -1220,7 +1383,7 @@ try:
         # está registado), e só o pedido de ida diz o que o site mandou.
         foi = next((u for u in c.documentos if u.startswith(inicio)), (c.documentos or ['nada'])[-1])
         okm = bool(mala) and mala.get('fornecedor')==fornecedor and len(mala.get('nonce',''))>=40 \
-              and len(mala.get('estado',''))>=24 and mala.get('volta')=='#Praia%20de%20Carcavelos'
+              and len(mala.get('estado',''))>=24 and mala.get('volta')=='/praia-de-carcavelos/'
         oki = foi.startswith(inicio) and all(p in foi for p in partes) and okm \
               and ('nonce='+mala['nonce']) in foi and ('state='+mala['estado']) in foi
         print('  «Entrar» com %-6s          %s  %s' % (fornecedor, '✓' if oki else '✗', foi.split('?')[0]))
@@ -1241,14 +1404,21 @@ try:
             c.js("sessionStorage.setItem('pm:entrada', %s)" % json.dumps(json.dumps(mala)))
         c.abrir('about:blank', espera=0.3)
         c.abrir('http://127.0.0.1:%d/#%s'%(PORTA, fragmento), espera=3.5)
-        return json.loads(c.js("""JSON.stringify({hash:location.hash, mala:sessionStorage.getItem('pm:entrada'),
+        return json.loads(c.js("""JSON.stringify({hash:location.hash, caminho:location.pathname, mala:sessionStorage.getItem('pm:entrada'),
           activa:window.Conta.activa(), estado:(function(e){ return e.hidden ? '' : e.textContent; })(document.getElementById('conta-erro')),
           aberto:document.getElementById('conta-entrar').open})"""))
-    mala = {'fornecedor':'apple', 'estado':'E'*32, 'nonce':'N'*43, 'volta':'#Praia%20de%20Carcavelos'}
+    # A volta é o CAMINHO da praia (desde 28 nov 2026): /praia-de-carcavelos/.
+    mala = {'fornecedor':'apple', 'estado':'E'*32, 'nonce':'N'*43, 'volta':'/praia-de-carcavelos/'}
     r1 = regresso(mala, 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
-    okr1 = r1['hash']=='#Praia%20de%20Carcavelos' and r1['mala'] is None and not r1['activa'] and 'entrada' in r1['estado'] and r1['aberto']
+    okr1 = r1['caminho']=='/praia-de-carcavelos/' and not r1['hash'] and r1['mala'] is None and not r1['activa'] and 'entrada' in r1['estado'] and r1['aberto']
     print('  regresso: endereço limpo     %s  %s' % ('✓' if okr1 else '✗', json.dumps(r1, ensure_ascii=False)))
     if not okr1: erro('o regresso não limpou o endereço ou não avisou a falha: %s'%r1)
+    # Uma mala do tempo do #praia (válida 15 minutos à volta da publicação):
+    # volta à raiz com o fragmento antigo, e o app.js passa-o para o caminho.
+    r6 = regresso(dict(mala, volta='#Praia%20de%20Carcavelos'), 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
+    okr6 = r6['caminho']=='/praia-de-carcavelos/' and not r6['hash'] and r6['mala'] is None
+    print('  regresso com a mala antiga   %s  %s' % ('✓' if okr6 else '✗', json.dumps(r6, ensure_ascii=False)))
+    if not okr6: erro('a mala do tempo do #praia não voltou à praia: %s'%r6)
     r2 = regresso(mala, 'id_token=a.b.c&state=OUTRO')
     okr2 = 'id_token' not in r2['hash'] and not r2['activa'] and 'entrada' in r2['estado']
     print('  regresso que não é nosso     %s  %s' % ('✓' if okr2 else '✗', json.dumps(r2, ensure_ascii=False)))
@@ -1259,20 +1429,28 @@ try:
           and 'a.b.c' not in json.dumps(diag)
     print('  o porquê fica registado      %s  %s' % ('✓' if okd else '✗', json.dumps(diag, ensure_ascii=False)))
     if not okd: erro('a falha da entrada não deixou o porquê (ou deixou o token): %s'%diag)
-    # a mala perdida no separador encontra-se no aparelho, pelo state
+    # Uma volta que parece um caminho e é outro domínio: «/\exemplo.com/» começa
+    # por uma barra só, e o browser lê-o como //exemplo.com. Tem de ficar na
+    # raiz deste site, sem o token — e não sair para lá.
+    r7 = regresso(dict(mala, volta='/\\exemplo.com/'), 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
+    okr7 = r7['caminho']=='/' and 'id_token' not in r7['hash'] and r7['mala'] is None
+    print('  volta para outro domínio     %s  %s' % ('✓' if okr7 else '✗', json.dumps(r7, ensure_ascii=False)))
+    if not okr7: erro('uma volta «/\\exemplo.com/» não ficou na raiz sem o token: %s'%r7)
+    # a mala perdida no separador encontra-se no aparelho, pelo state — e é uma
+    # mala do tempo do #praia, como as que ficaram guardadas antes de 28 nov
     c.abrir('http://127.0.0.1:%d/'%PORTA, espera=1.0)
     c.js("localStorage.clear(); sessionStorage.clear(); localStorage.setItem('pm:api', '%s')" % API_MORTA)
     c.js("var m = %s; m.criada = Date.now(); localStorage.setItem('pm:entrada:' + m.estado, JSON.stringify(m))"
-         % json.dumps(dict(mala, estado='F'*32)))
+         % json.dumps(dict(mala, estado='F'*32, volta='#Praia%20de%20Carcavelos')))
     c.abrir('about:blank', espera=0.3)
     c.abrir('http://127.0.0.1:%d/#code=c.1&id_token=a.b.c&state=%s'%(PORTA, 'F'*32), espera=3.5)
-    r5 = json.loads(c.js("""JSON.stringify({hash:location.hash, ficou:localStorage.getItem('pm:entrada:' + 'F'.repeat(32)),
+    r5 = json.loads(c.js("""JSON.stringify({hash:location.hash, caminho:location.pathname, ficou:localStorage.getItem('pm:entrada:' + 'F'.repeat(32)),
       diag:sessionStorage.getItem('pm:entrada-falha')})"""))
-    okr5 = r5['hash']=='#Praia%20de%20Carcavelos' and r5['ficou'] is None and r5['diag'] is None
+    okr5 = r5['caminho']=='/praia-de-carcavelos/' and not r5['hash'] and r5['ficou'] is None and r5['diag'] is None
     print('  mala perdida no separador    %s  %s' % ('✓' if okr5 else '✗', json.dumps(r5, ensure_ascii=False)))
     if not okr5: erro('a mala guardada no aparelho não serviu ao regresso: %s'%r5)
     r3 = regresso(mala, 'state=' + 'E'*32 + '&error=user_cancelled_authorize')
-    okr3 = r3['hash']=='#Praia%20de%20Carcavelos' and not r3['activa'] and not r3['estado'] and not r3['aberto']
+    okr3 = r3['caminho']=='/praia-de-carcavelos/' and not r3['hash'] and not r3['activa'] and not r3['estado'] and not r3['aberto']
     print('  desistir não é erro          %s  %s' % ('✓' if okr3 else '✗', json.dumps(r3, ensure_ascii=False)))
     if not okr3: erro('desistir no ecrã da Apple deu mensagem de erro ou sujou o endereço: %s'%r3)
 
@@ -2803,18 +2981,23 @@ try:
             d = json.loads(c.js(r"""JSON.stringify({
               titulo: (document.getElementById('v-praia')||{}).textContent || '',
               notas: [...document.querySelectorAll('.dia__nota')].map(function(x){return x.textContent.trim();}).join('/'),
-              hash: decodeURIComponent(location.hash || ''),
+              caminho: location.pathname,
               guardada: (function(){try{return JSON.parse(localStorage.getItem('pm:praia')||'{}').n||'';}catch(e){return '';}})()})"""))
             esperada = nomes[1]
+            # O endereço é a página da praia (desde 28 nov 2026), e lê-se pela
+            # coordenada do atalho no cadeado — o nome do botão é curto
+            # («Barra») e não está no slug de todas.
+            esperadoCaminho = '/%s/' % ID_SLUG.get(
+                c.js("document.querySelectorAll('.atalho')[1].dataset.id"), '?')
             if d['notas'] == tiras[0]:
                 erro('o cartão diz %r e mostra os NÚMEROS de %r: a resposta atrasada '
                      'escreveu por cima (tira %s)' % (d['titulo'], nomes[0], d['notas']))
             elif d['notas'] != tiras[1]:
                 erro('a tira não é de nenhuma das duas praias: %s (esperava %s)'
                      % (d['notas'], tiras[1]))
-            elif esperada not in (d['hash'] or ''):
-                erro('o endereço ficou na praia errada: %r, com o cartão em %r'
-                     % (d['hash'], d['titulo']))
+            elif d['caminho'] != esperadoCaminho:
+                erro('o endereço ficou na praia errada: %r (esperava %r), com o cartão em %r'
+                     % (d['caminho'], esperadoCaminho, d['titulo']))
             elif esperada not in (d['guardada'] or ''):
                 erro('a praia GRAVADA é a errada (%r) — a próxima visita abre nela'
                      % d['guardada'])
@@ -2951,6 +3134,23 @@ try:
     intrusos = [u for u in d['urls'] if 'open-meteo' in u or 'praiometro-conta' in u]
     if intrusos: erro('o service worker guardou PREVISÃO ou CONTA: %s' % intrusos[:3])
     if len(d['urls']) < 10: erro('só %d ficheiros no esqueleto — falta lá coisa' % len(d['urls']))
+    # A PÁGINA DE UMA PRAIA, como vai para o ar: servida pelo _site/, e através
+    # do service worker. O <head> tem de ser o DELA (canonical, cartão de
+    # partilha, noindex) e a praia tem de abrir.
+    _slugT = ID_SLUG['40.8752,-8.6768']
+    _urlT = 'https://praiometro.pt/%s/' % _slugT
+    c.abrir('http://127.0.0.1:%d/%s/' % (_P, _slugT), espera=3.0)
+    g = json.loads(c.js(r"""JSON.stringify({
+      canonical: (document.querySelector('link[rel=canonical]')||{}).href || '',
+      og: (document.querySelector('meta[property="og:url"]')||{}).content || '',
+      robots: (document.querySelector('meta[name=robots]')||{}).content || '',
+      caixa: (document.getElementById('procura')||{}).value || ''})"""))
+    if g['canonical'] != _urlT or g['og'] != _urlT or g['robots'] != 'noindex, follow':
+        erro('a página gerada /%s/ não traz o <head> dela: %s' % (_slugT, g))
+    elif g['caixa'] != 'Praia do Furadouro':
+        erro('a página gerada /%s/ não abriu a praia: %s' % (_slugT, g))
+    else:
+        print('  página de praia ✓ /%s/ com o canonical e o cartão dela, e noindex' % _slugT)
     # E agora sem rede. O `setCacheDisabled` NÃO é decoração: sem ele, a cache
     # HTTP do próprio Chrome serve a página e o teste passa mesmo com o service
     # worker partido — medido. Desligada, o que responde é só este código.
@@ -2972,6 +3172,19 @@ try:
     if len(falhas) == antes:
         print('  offline       ✓ abre sem rede, com estilo, %d atalhos e a procura' % e['atalhos'])
         print('  sem previsão  ✓ %d ficheiros no esqueleto, zero da Open-Meteo ou da conta' % len(d['urls']))
+
+    # E UMA PÁGINA DE PRAIA, sem rede. O service worker não as guarda (são
+    # 1309): serve a entrada, e o app.js lê a praia do caminho. Quem guardou
+    # /praia-do-furadouro/ no ecrã principal tem de a abrir na areia.
+    antes = len(falhas)
+    c.abrir('http://127.0.0.1:%d/%s/' % (_P, _slugT), espera=4.0)
+    o = json.loads(c.js(r"""JSON.stringify({caminho: location.pathname,
+      caixa: (document.getElementById('procura')||{}).value || '',
+      erro: document.body.innerText.indexOf('ERR_') >= 0})"""))
+    if o['erro'] or o['caixa'] != 'Praia do Furadouro' or o['caminho'] != '/%s/' % _slugT:
+        erro('sem rede, /%s/ não abriu a praia: %s' % (_slugT, o))
+    if len(falhas) == antes:
+        print('  praia offline ✓ /%s/ abre sem rede, com a praia na caixa' % _slugT)
 
     # NA AREIA, HORAS DEPOIS. O sessionStorage é por separador e sobrevive a um
     # recarregar; horas depois, num telemóvel, já não existe. É esse o caso que
@@ -3168,7 +3381,7 @@ for pagina, esperado in (('index.html', 'https://praiometro.pt/'),
     if 'renatovalente5.github.io' in h:
         erro('%s ainda aponta para o domínio antigo' % pagina)
 
-# Caminhos relativos numa página que vai ser servida a partir de /praia/x/
+# Caminhos relativos numa página que vai ser servida a partir de /<slug>/
 # apontam para o sítio errado. Já não pode haver nenhum.
 for pagina in ('index.html', 'privacidade.html', '404.html',
                'metodologia/index.html', 'nortada/index.html',
@@ -3204,6 +3417,43 @@ for loc in _re.findall(r'<loc>([^<]+)</loc>', mapa):
         print('  sitemap            ✓ %s' % loc)
 if 'https://praiometro.pt/sitemap.xml' not in _ler('robots.txt'):
     erro('o robots.txt não indica o sitemap')
+
+# AS PÁGINAS DE PRAIA (geradas no _site/, uma por praia, desde 28 nov 2026).
+# Nascem fora do Google: `noindex, follow` E fora do sitemap, as duas metades
+# juntas, como a privacidade. O canonical de cada uma é ela própria — se uma
+# troca do gerador falhasse e ficasse o da entrada, eram 1309 páginas a dizer
+# ao Google que são a página inicial. E só o <head> muda: o corpo é o da
+# entrada, letra a letra.
+_SITE = os.path.join(RAIZ, '_site')
+if not os.path.isdir(_SITE):
+    erro('falta o _site/ — correr `node _build/gerar.js` antes da bateria')
+else:
+    _ent = open(os.path.join(_SITE, 'index.html'), encoding='utf-8').read()
+    _corpo = _ent[_ent.index('</head>'):]
+    _maus, _n = [], 0
+    for _slug in SLUG_ID:
+        _f = os.path.join(_SITE, _slug, 'index.html')
+        if not os.path.exists(_f):
+            _maus.append('%s: não foi gerada' % _slug); continue
+        _h = open(_f, encoding='utf-8').read(); _n += 1
+        _u = 'https://praiometro.pt/%s/' % _slug
+        if _h.count('<link rel="canonical" href="%s" />' % _u) != 1 or 'rel="canonical" href="https://praiometro.pt/"' in _h:
+            _maus.append('%s: canonical' % _slug)
+        elif _h.count('<meta property="og:url" content="%s" />' % _u) != 1:
+            _maus.append('%s: og:url' % _slug)
+        elif _h.count('<meta name="robots" content="noindex, follow" />') != 1:
+            _maus.append('%s: sem noindex, follow' % _slug)
+        elif _h[_h.index('</head>'):] != _corpo:
+            _maus.append('%s: o corpo não é o da entrada' % _slug)
+    _noMapa = [l for l in _re.findall(r'<loc>([^<]+)</loc>', mapa)
+               if l.replace('https://praiometro.pt/', '').strip('/') in SLUG_ID]
+    if _maus:
+        erro('%d páginas de praia com defeito: %s' % (len(_maus), _maus[:4]))
+    elif _noMapa:
+        erro('páginas de praia no sitemap, e com noindex — sinais ao contrário: %s' % _noMapa[:3])
+    else:
+        print('  páginas de praia   ✓ %d, cada uma com o seu canonical, noindex, follow, '
+              'fora do sitemap, e o corpo da entrada' % _n)
 
 # A privacidade está fora do Google de propósito. As duas metades desta decisão
 # têm de andar sempre juntas: `noindex` na página E fora do sitemap. Só uma

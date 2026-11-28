@@ -70,6 +70,88 @@ const conta = { n: 0, bytes: 0 };
 for (const f of ALLOW) { conta.n++; conta.bytes += copiarFicheiro(f); }
 for (const d of ALLOW_PASTAS) copiarPasta(d, conta);
 
+/* ------------------------------------------------- uma página por praia ----
+   praiometro.pt/praia-do-furadouro/ em vez de /#Praia%20do%20Furadouro.
+   O GitHub Pages não reescreve endereços: para /praia-do-furadouro/ dar 200
+   tem de haver lá um index.html. É a MESMA aplicação — o app.js lê a praia
+   do caminho —, e o que muda é só o <head>: título, descrição, canonical e o
+   cartão de partilha, que é o que o WhatsApp mostra em vez do da entrada.
+
+   NASCEM FORA DO GOOGLE (noindex, follow) e FORA DO SITEMAP — as duas metades
+   sempre juntas, como na privacidade. 1309 páginas com o mesmo texto e só o
+   nome trocado é o que o Google trata como conteúdo em massa, e o plano de SEO
+   (_source/SEO.md) abre-as às poucas, quando tiverem texto próprio.
+
+   O modelo é o index.html, e cada troca tem de acontecer EXACTAMENTE uma vez:
+   se alguém mexer no <head> da entrada e uma das metas deixar de bater, a
+   construção pára aqui em vez de publicar 1309 páginas com o canonical da
+   entrada — que diria ao Google que são todas a página inicial. */
+const praiasGeradas = [];
+{
+  const S = require('./lib/slug.js');
+  const praias = JSON.parse(fs.readFileSync(path.join(RAIZ, 'data/praias.json'), 'utf8'));
+  const cadeado = JSON.parse(fs.readFileSync(path.join(RAIZ, '_build/dados/slugs.json'), 'utf8'));
+  const modelo = fs.readFileSync(path.join(SAIDA, 'index.html'), 'utf8');
+  const esc = (s) => String(s).replace(/[&<>"]/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const trocar = (html, re, novo, oque) => {
+    let n = 0;
+    const r = html.replace(re, () => { n++; return novo; });
+    if (n !== 1) {
+      console.error(`NÃO PUBLICAR — no index.html, «${oque}» aparece ${n} vezes (esperava 1)`);
+      console.error('   as páginas de praia trocam essa linha; mudou a forma do <head>?');
+      process.exit(1);
+    }
+    return r;
+  };
+  /* Os nomes das pastas que já lá estão: uma praia nunca escreve por cima. */
+  const ocupados = new Set(fs.readdirSync(SAIDA));
+  const vistos = new Set();
+  for (const p of praias) {
+    const v = cadeado[S.id(p)];
+    if (!v) {
+      console.error(`NÃO PUBLICAR — «${p.n}» (${S.id(p)}) não tem endereço no cadeado`);
+      console.error('   correr: node _source/gerar-slugs.js --escrever');
+      process.exit(1);
+    }
+    const slug = v.slug;
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) || S.RESERVADOS.has(slug)
+        || ocupados.has(slug) || vistos.has(slug)) {
+      console.error(`NÃO PUBLICAR — o endereço «${slug}» de «${p.n}» é inválido, reservado ou repetido`);
+      process.exit(1);
+    }
+    vistos.add(slug);
+    const url = `https://praiometro.pt/${slug}/`;
+    const titulo = esc(S.titulo(p));
+    const desc = esc(S.DESCRICAO);
+    let h = modelo;
+    h = trocar(h, /<title>[^<]*<\/title>/, `<title>${titulo}</title>`, '<title>');
+    h = trocar(h, /<meta name="description" content="[^"]*" \/>/,
+      `<meta name="description" content="${desc}" />\n`
+      + '  <meta name="robots" content="noindex, follow" />', 'meta description');
+    h = trocar(h, /<link rel="canonical" href="https:\/\/praiometro\.pt\/" \/>/,
+      `<link rel="canonical" href="${url}" />`, 'canonical');
+    h = trocar(h, /<meta property="og:url" content="https:\/\/praiometro\.pt\/" \/>/,
+      `<meta property="og:url" content="${url}" />`, 'og:url');
+    h = trocar(h, /<meta property="og:title" content="[^"]*" \/>/,
+      `<meta property="og:title" content="${titulo}" />`, 'og:title');
+    h = trocar(h, /<meta property="og:description" content="[^"]*" \/>/,
+      `<meta property="og:description" content="${desc}" />`, 'og:description');
+    const alvo = path.join(SAIDA, slug, 'index.html');
+    fs.mkdirSync(path.dirname(alvo), { recursive: true });
+    fs.writeFileSync(alvo, h);
+    conta.n++; conta.bytes += Buffer.byteLength(h);
+    praiasGeradas.push(slug + '/index.html');
+  }
+  const sobra = Object.keys(cadeado).length - praias.length;
+  if (sobra) {
+    console.error(`NÃO PUBLICAR — o cadeado tem ${Object.keys(cadeado).length} endereços para ${praias.length} praias`);
+    console.error('   correr: node _source/testar-slugs.js');
+    process.exit(1);
+  }
+  console.log(`praias: ${praiasGeradas.length} páginas, uma por praia, em /<slug>/`);
+}
+
 /* ------------------------------------------- a versão do service worker */
 /* O `sw.js` tem um `__VERSAO__` e é AQUI que ele é preenchido, com um resumo
    do conteúdo dos ficheiros que ele guarda. Um número escrito à mão era a
@@ -194,7 +276,8 @@ for (const obrigatorio of ['CNAME', 'index.html', 'robots.txt', 'sitemap.xml', '
                            'assets/css/estilo.css', 'assets/css/texto.css',
                            'data/praias.json', 'data/mapa.json', 'metodologia/index.html',
                            'nortada/index.html', 'praias/index.html',
-                           'praias/norte/index.html', 'praias/algarve/index.html']) {
+                           'praias/norte/index.html', 'praias/algarve/index.html',
+                           'praia-do-furadouro/index.html', 'praia-do-barril-leste/index.html']) {
   if (!saiu.includes(obrigatorio)) {
     console.error(`NÃO PUBLICAR — falta ${obrigatorio} no _site/`);
     process.exit(1);
@@ -233,7 +316,9 @@ for (const css of saiu.filter(f => f.endsWith('.css'))) {
 }
 
 console.log(`_site/ — ${saiu.length} ficheiros, ${(conta.bytes / 1024).toFixed(0)} KB`);
-for (const f of saiu.filter(f => !f.startsWith('assets/') && !f.startsWith('data/')).sort()) {
+const dePraia = new Set(praiasGeradas);
+for (const f of saiu.filter(f => !f.startsWith('assets/') && !f.startsWith('data/') && !dePraia.has(f)).sort()) {
   console.log('   ' + f);
 }
+console.log(`   <slug>/index.html — ${praiasGeradas.length} páginas de praia`);
 console.log(`   assets/ e data/ — ${saiu.filter(f => f.startsWith('assets/') || f.startsWith('data/')).length} ficheiros`);

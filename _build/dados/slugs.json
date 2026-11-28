@@ -851,6 +851,12 @@
   "co": "Albufeira",
   "di": "Faro"
  },
+ "37.0739,-7.6867": {
+  "slug": "praia-do-barril-oeste",
+  "n": "Praia do Barril",
+  "co": "Tavira",
+  "di": "Faro"
+ },
  "37.0739,-8.2838": {
   "slug": "praia-dos-piratas",
   "n": "Praia dos Piratas",
@@ -1017,6 +1023,12 @@
   "slug": "praia-da-pedra-dos-bicos",
   "n": "Praia da Pedra dos Bicos",
   "co": "Albufeira",
+  "di": "Faro"
+ },
+ "37.0852,-7.6633": {
+  "slug": "praia-do-barril-leste",
+  "n": "Praia do Barril",
+  "co": "Tavira",
   "di": "Faro"
  },
  "37.0853,-8.2234": {
@@ -1847,6 +1859,12 @@
   "co": "Odemira",
   "di": "Beja"
  },
+ "37.5301,-8.7874": {
+  "slug": "praia-de-nossa-senhora-sul",
+  "n": "Praia de Nossa Senhora",
+  "co": "Odemira",
+  "di": "Beja"
+ },
  "37.5321,-8.7862": {
   "slug": "praia-da-pedra-da-bica",
   "n": "Praia da Pedra da Bica",
@@ -1922,6 +1940,12 @@
  "37.6520,-8.8025": {
   "slug": "praia-grande-de-almograve",
   "n": "Praia Grande de Almograve",
+  "co": "Odemira",
+  "di": "Beja"
+ },
+ "37.6540,-8.8019": {
+  "slug": "praia-de-nossa-senhora-norte",
+  "n": "Praia de Nossa Senhora",
   "co": "Odemira",
   "di": "Beja"
  },
@@ -2615,6 +2639,12 @@
   "co": "Grândola",
   "di": "Setúbal"
  },
+ "38.3676,-7.3560": {
+  "slug": "praia-fluvial-de-mourao-sul",
+  "n": "Praia Fluvial de Mourão",
+  "co": "Mourão",
+  "di": "Évora"
+ },
  "38.3809,-8.8036": {
   "slug": "praia-da-comporta",
   "n": "Praia da Comporta",
@@ -2656,6 +2686,12 @@
   "n": "Praia Santa Cruz das Ribeiras",
   "co": "Lajes do Pico",
   "di": "Ilha do Pico (Açores)"
+ },
+ "38.4074,-7.3528": {
+  "slug": "praia-fluvial-de-mourao-norte",
+  "n": "Praia Fluvial de Mourão",
+  "co": "Mourão",
+  "di": "Évora"
  },
  "38.4081,-28.1606": {
   "slug": "zona-balnear-ribeira-seca",

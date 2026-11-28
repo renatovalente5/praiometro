@@ -132,6 +132,7 @@ jobs:
           sleep 20
           for u in / /robots.txt /sitemap.xml /404.html /privacidade.html \
                    /metodologia/ /nortada/ /praias/ /praias/centro/ \
+                   /praia-do-furadouro/ /praia-do-barril-leste/ \
                    /data/praias.json /assets/css/estilo.css \
                    /assets/css/texto.css /manifest.webmanifest; do
             c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
@@ -142,7 +143,8 @@ jobs:
       - name: O que tem de dar 404
         run: |
           for u in /MODELO.md /MONETIZACAO.md /README.md /LICENSE \
-                   /_source/verificar.py /_build/gerar.js /_config.yml /nao-existe-xpto; do
+                   /_source/verificar.py /_build/gerar.js /_config.yml /nao-existe-xpto \
+                   /praia-que-nao-existe/; do
             c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
             echo "  $u -> $c"
             [ "$c" = "404" ] || { echo "::error::$u devolveu $c e devia dar 404"; exit 1; }
@@ -166,3 +168,19 @@ jobs:
             echo "::error::a entrada perdeu o canonical"; exit 1
           fi
           echo "  noindex na privacidade, canonical e sem robots na entrada — ok"
+
+      # As páginas de praia nascem fora do Google, e cada uma é ela própria:
+      # com o canonical da entrada eram 1309 páginas a dizer que são a inicial.
+      - name: As páginas de praia são delas, e fora do Google
+        run: |
+          praia=$(curl -sS --max-time 20 https://praiometro.pt/praia-do-furadouro/)
+          if ! printf '%s' "$praia" | grep -q 'name="robots" content="noindex, follow"'; then
+            echo "::error::a página da praia perdeu o noindex, follow"; exit 1
+          fi
+          if ! printf '%s' "$praia" | grep -q 'rel="canonical" href="https://praiometro.pt/praia-do-furadouro/"'; then
+            echo "::error::a página da praia não tem o canonical dela"; exit 1
+          fi
+          if curl -sS --max-time 20 https://praiometro.pt/sitemap.xml | grep -q 'praia-do-furadouro'; then
+            echo "::error::uma página de praia está no sitemap, e tem noindex"; exit 1
+          fi
+          echo "  /praia-do-furadouro/ com o canonical dela, noindex, e fora do sitemap — ok"

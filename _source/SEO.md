@@ -380,13 +380,15 @@ Verificado que este host é permissivo: `/privacidade` devolve **200**, não 301
 /praias/                          índice nacional
 /praias/<regiao>/                 7 hubs de região
 /praias/<regiao>/<concelho>/      hubs de concelho (só se ≥3 praias)
-/praia/<slug>/                    páginas de praia — PLANAS, sem hierarquia
+/<slug>/                          páginas de praia — PLANAS, na RAIZ (desde 28 nov 2026)
 /listas/<slug>/                   ≤4 URLs (era 6)
 /mapa/                            o país hoje (absorve «melhores de hoje»)
 /dados/                           dataset + DOI
 /estudos/<slug>/                  4 estudos
 /privacidade.html                 fica como está
 ```
+
+**Feito a 28 nov 2026, e mudou num ponto: as praias vivem na RAIZ, não em `/praia/`.** `praiometro.pt/praia-do-furadouro/` — o `/praia/praia-do-…` repetia a palavra em 1101 das 1309. O `_build/gerar.js` escreve as 1309 (a mesma app, só o `<head>` muda: título, descrição, canonical, cartão de partilha) com **`noindex, follow` e fora do sitemap** até a Vaga 2 lhes dar texto próprio; o `RESERVADOS` de `_build/lib/slug.js` impede uma praia com o nome de uma pasta do site (`mapa`, `dados`, `estudos`, `listas` incluídos). As 6 de nome repetido no mesmo concelho ganharam o lado (`praia-do-barril-oeste`/`-leste`). O browser não carrega o cadeado: calcula o slug do nome (e do concelho, quando o nome se repete), e o campo `s` do `data/praias.json` só existe onde isso não chega (6 praias hoje). `history.replaceState` (sem recarregar) em vez da navegação do 4.6; os `#Nome` antigos passam ao arranque.
 
 **Praias planas, hubs hierárquicos.** O concelho vem de point-in-polygon e vai ser corrigido; se estiver no caminho, corrigir geografia parte URLs. A hierarquia comunica-se por breadcrumb e ligações internas.
 

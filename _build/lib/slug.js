@@ -34,4 +34,52 @@ function id(p) {
   return Number(p.la).toFixed(4) + ',' + Number(p.lo).toFixed(4);
 }
 
-module.exports = { normalizar: normalizar, slugificar: slugificar, id: id };
+/* O ENDEREÇO QUE O BROWSER CALCULA. O app.js não carrega o cadeado (seriam
+   mais 70 KB em cada visita): tira o slug do nome e, quando esse slug se
+   repete no ficheiro, junta-lhe o concelho. É a `enderecar()` do app.js, e
+   esta é a cópia com que o cadeado e o testar-slugs.js lhe fazem a conta.
+   Onde o cálculo não chega ao que o cadeado diz — uma praia renomeada que
+   guarda o endereço antigo, duas com o mesmo nome no mesmo concelho — o
+   data/praias.json leva o campo `s`, e o browser usa esse. */
+function derivados(praias) {
+  const conta = new Map();
+  for (const p of praias) {
+    const b = slugificar(p.n);
+    conta.set(b, (conta.get(b) || 0) + 1);
+  }
+  const r = new Map();
+  for (const p of praias) {
+    const b = slugificar(p.n);
+    r.set(id(p), conta.get(b) > 1 && p.c ? b + '-' + slugificar(p.c) : b);
+  }
+  return r;
+}
+
+/* O título de uma página de praia, e o do separador quando a praia muda.
+   O concelho vai junto porque há quatro «Praia dos Pescadores», e não vai
+   quando já está no nome («Praia de Mira, Mira» não diz nada a ninguém).
+   O app.js tem a mesma função, `tituloDe()`; o testar-slugs.js compara as
+   duas nas 1309 praias. */
+function titulo(p) {
+  const n = ' ' + normalizar(p.n).replace(/\s+/g, ' ').trim() + ' ';
+  const c = normalizar(p.c || '').replace(/\s+/g, ' ').trim();
+  return p.n + (c && n.indexOf(' ' + c + ' ') < 0 ? ', ' + p.c : '') + ' — Praiómetro';
+}
+
+/* Igual em todas. As páginas de praia nascem fora do Google (noindex), e o
+   que se lê no cartão do WhatsApp é o título, que já diz qual é a praia. */
+const DESCRICAO = 'Vê se vale a pena ir, hoje e nos próximos 5 dias: vento, sol, '
+  + 'calor e temperatura da água, num semáforo.';
+
+/* As praias vivem na RAIZ do site (praiometro.pt/praia-do-furadouro/), ao
+   lado das pastas dele. Nenhuma pode ter o nome de uma delas — das que existem
+   e das que o plano de SEO prevê. O cadeado não emite um destes, e o gerador
+   recusa-se a escrever por cima de uma pasta que lá esteja. */
+const RESERVADOS = new Set(['assets', 'data', 'praias', 'praia', 'metodologia',
+  'nortada', 'privacidade', 'conta', 'movel', 'mapa', 'dados', 'estudos', 'listas',
+  'api', 'entrar', 'sair']);
+
+module.exports = {
+  normalizar: normalizar, slugificar: slugificar, id: id, derivados: derivados,
+  titulo: titulo, DESCRICAO: DESCRICAO, RESERVADOS: RESERVADOS,
+};

@@ -125,10 +125,12 @@
     var ir = Object.prototype.hasOwnProperty.call(FORNECEDORES, fornecedor) && FORNECEDORES[fornecedor];
     if (!ir) return Promise.reject(new Error('fornecedor'));
     if (!(window.crypto && crypto.getRandomValues)) return Promise.reject(new Error('contexto-inseguro'));
-    /* A praia que está aberta vai na mala e volta no regresso: os dois só
-       aceitam voltar à raiz, sem o #praia. */
-    var ida = { fornecedor: fornecedor, estado: aleatorio(24), nonce: aleatorio(32), volta: location.hash || '',
-      criada: new Date().getTime() };
+    /* A página que está aberta vai na mala e volta no regresso: os dois só
+       aceitam voltar à raiz. Desde 28 nov 2026 a praia é um CAMINHO
+       (/praia-do-furadouro/) e já não o #praia de antes, por isso vai o
+       endereço inteiro, menos o domínio. */
+    var ida = { fornecedor: fornecedor, estado: aleatorio(24), nonce: aleatorio(32),
+      volta: location.pathname + location.search + location.hash, criada: new Date().getTime() };
     var texto = JSON.stringify(ida);
     /* Sem a mala não há regresso possível: mais vale não sair da página do
        que mandar a pessoa ao Google ou à Apple para voltar a um erro.
@@ -164,7 +166,26 @@
     }
     try { sessionStorage.removeItem(CHAVE_IDA); } catch (e) { }
     try { if (veio) localStorage.removeItem(PREFIXO_IDA + veio); } catch (e) { }
-    history.replaceState(null, '', location.pathname + location.search + ((ida && ida.volta) || ''));
+    /* A volta é um caminho DESTE site (desde 28 nov 2026, /praia-do-furadouro/).
+       Decide-se pela ORIGEM, e não pelo texto: «/\outro.pt» começa por uma
+       barra só, e o browser lê-o como //outro.pt. Uma mala do tempo do #praia
+       (válida 15 minutos) traz só o fragmento: junta-se à raiz, e o app.js
+       passa-o para o caminho novo. Sem mala, ou com uma que não presta, sai só
+       o token. */
+    var volta = String((ida && ida.volta) || '');
+    var destino = location.pathname + location.search;
+    if (volta.charAt(0) === '#') destino += volta;
+    else if (volta.charAt(0) === '/') {
+      try {
+        var u = new URL(volta, location.origin);
+        if (u.origin === location.origin) destino = u.pathname + u.search + u.hash;
+      } catch (e) { }
+    }
+    /* Num try: isto corre no arranque, e um SecurityError aqui saía por cima do
+       .catch() de quem o chama e parava o app.js inteiro. O token sai à mesma. */
+    try { history.replaceState(null, '', destino); } catch (e) {
+      try { history.replaceState(null, '', location.pathname); } catch (e2) { }
+    }
 
     /* PORQUÊ, quando falha: o motivo e os NOMES dos parâmetros que voltaram —
        nunca os valores, que trazem o token — ficam na consola e neste

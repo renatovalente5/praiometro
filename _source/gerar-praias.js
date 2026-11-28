@@ -17,11 +17,11 @@
    quantas praias, quantas de mar e de rio, quantos concelhos, e — onde houve
    medições — quantas tardes de Verão com nortada. Isso é conteúdo.
 
-   AS LIGAÇÕES DAS PRAIAS apontam hoje para o fragmento da aplicação
-   (/#Nome), que é o que existe e funciona. O Google ignora fragmentos, por
-   isso para ele são ligações para a entrada; para quem lá vai, abre mesmo a
-   praia. Quando as páginas /praia/<slug>/ existirem, muda-se aqui numa linha
-   e as 995 ligações passam a apontar para elas. */
+   AS LIGAÇÕES DAS PRAIAS apontam para a página de cada uma,
+   praiometro.pt/<slug>/ (desde 28 nov 2026; antes era o fragmento da
+   aplicação, /#Nome, que o Google ignora). As páginas de praia têm noindex por
+   agora, e a ligação leva o `follow` — os hubs continuam a ser o que o Google
+   lê. */
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -166,34 +166,27 @@ function ld(url, nome, migalhas) {
   ]}`;
 }
 
-/* Uma praia na lista. Hoje aponta para o fragmento da aplicação; quando as
-   páginas de praia existirem, é esta função que muda. */
-/* Os nomes que não chegam para identificar uma praia. O app.js já tinha esta
-   regra escrita no seu `endereco()`; o gerador é que não a usava, e por isso
-   66 dos 995 links dos hubs abriam OUTRA praia — o `doEndereco()` cai para o
-   primeiro registo com aquele nome, que é o primeiro por ordem de ficheiro.
+/* Uma praia na lista: a página dela, praiometro.pt/<slug>/, com o slug do
+   cadeado — o mesmo ficheiro de onde o _build/gerar.js tira as páginas, por
+   isso a ligação e a página não divergem.
+   Até 28 nov 2026 apontava para o fragmento da aplicação (/#Nome), e o nome
+   não chega para identificar uma praia: com quatro «Praia dos Pescadores»,
+   66 dos 995 links abriam OUTRA praia antes de passarem a levar a coordenada.
    Quem carregava em «Praia da Areia Branca» na secção de Vila Nova de Gaia
    recebia a da Lourinhã. */
-const REPETIDOS = (function () {
-  const conta = new Map();
-  for (const p of PRAIAS) conta.set(p.n, (conta.get(p.n) || 0) + 1);
-  return new Set([...conta].filter(([, n]) => n > 1).map(([n]) => n));
-})();
 
 /* Guarda-se cada par (praia, endereço) para a verificação lá no fim poder
    resolvê-lo como o app.js resolve, em vez de comparar a saída com a função
    que a produziu — que é o que o `--verificar` faz e nunca podia apanhar isto. */
 const LIGACOES = [];
 
-function enderecoDe(p) {
-  return encodeURIComponent(p.n) + (REPETIDOS.has(p.n) ? '@' + p.id : '');
-}
-
 function ligacao(p) {
   const rotulo = p.m === 1 ? '' : ' <span class="etiq">rio</span>';
-  const h = enderecoDe(p);
-  LIGACOES.push({ id: p.id, nome: p.n, href: h });
-  return `<li><a href="/#${h}">${esc(p.n)}</a>${rotulo}</li>`;
+  const v = SLUGS[p.id];
+  if (!v) throw new Error(`praia sem endereço no cadeado: ${p.n} (${p.id}) — `
+    + 'correr node _source/gerar-slugs.js --escrever');
+  LIGACOES.push({ id: p.id, nome: p.n, href: `/${v.slug}/` });
+  return `<li><a href="/${v.slug}/">${esc(p.n)}</a>${rotulo}</li>`;
 }
 
 function listaConcelhos(r) {
@@ -365,33 +358,31 @@ const paginas = [indice(regioes), ...regioes.map(hubRegiao)];
 
 /* CADA LIGAÇÃO TEM DE ABRIR A PRAIA QUE DIZ. Isto corre sempre, e não só no
    `--verificar`, porque não é uma comparação de ficheiros: é resolver cada
-   endereço com a MESMA regra do app.js (`doEndereco`) e confirmar que chega à
-   praia de onde saiu. A comparação de ficheiros não podia apanhar 66 links
-   errados, porque a saída batia certo com a função que a escreveu — estava
-   errada, mas era consistente consigo própria. */
+   endereço como o app.js o resolve — pelo slug que o BROWSER calcula (o campo
+   `s`, ou o nome e o concelho), e não pelo cadeado de onde a ligação saiu — e
+   confirmar que chega à praia de onde saiu. A comparação de ficheiros não
+   podia apanhar os 66 links errados do tempo dos fragmentos, porque a saída
+   batia certo com a função que a escreveu: estava errada, mas era consistente
+   consigo própria. */
 (function conferirLigacoes() {
-  const resolver = (h) => {
-    const k = h.lastIndexOf('@');
-    const nome = decodeURIComponent(k > 0 ? h.slice(0, k) : h);
-    const coord = k > 0 ? h.slice(k + 1) : '';
-    return PRAIAS.find(x => x.n === nome && (!coord || S.id(x) === coord))
-        || PRAIAS.find(x => x.n === nome) || null;
-  };
-  const maus = LIGACOES.filter(l => {
-    const achou = resolver(l.href);
-    return !achou || S.id(achou) !== l.id;
-  });
+  const der = S.derivados(PRAIAS);
+  const doBrowser = new Map(PRAIAS.map(p => [p.s || der.get(S.id(p)), S.id(p)]));
+  const maus = LIGACOES.filter(l => doBrowser.get(l.href.slice(1, -1)) !== l.id);
   if (maus.length) {
     console.error(`✗ ${maus.length} de ${LIGACOES.length} ligações abrem outra praia:`);
     for (const m of maus.slice(0, 5)) {
-      const foi = resolver(m.href);
-      console.error(`   «${m.nome}» (${m.id}) -> /#${m.href} abre ${foi ? S.id(foi) : 'NADA'}`);
+      const foi = doBrowser.get(m.href.slice(1, -1));
+      console.error(`   «${m.nome}» (${m.id}) -> ${m.href} abre ${foi || 'NADA'}`);
     }
+    console.error('   (correr node _source/gerar-slugs.js --escrever)');
     process.exit(1);
   }
-  const comCoord = LIGACOES.filter(l => l.href.includes('@')).length;
-  console.log(`✓ ${LIGACOES.length} ligações resolvem para a praia certa `
-    + `(${comCoord} precisam da coordenada)`);
+  const unicas = new Set(LIGACOES.map(l => l.id)).size;
+  if (unicas !== PRAIAS.length) {
+    console.error(`✗ os hubs ligam a ${unicas} praias, e há ${PRAIAS.length}`);
+    process.exit(1);
+  }
+  console.log(`✓ ${LIGACOES.length} ligações abrem a praia certa, uma para cada praia`);
 })();
 
 /* E A NORTADA QUE CADA HUB CITA É DA SUA REGIÃO. O hub escreve uma frase com

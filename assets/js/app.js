@@ -591,8 +591,12 @@
       }
       try {
         localStorage.setItem('pm:praia', JSON.stringify({ id: F.id(praia), n: praia.n }));
-        history.replaceState(null, '', '#' + endereco(praia));
       } catch (e) { }
+      /* Fora do try do localStorage: num browser sem armazenamento (modo
+         privado do Safari antigo) o setItem rebenta, e o endereço e o título
+         ficavam na praia anterior. */
+      try { history.replaceState(null, '', endereco(praia)); } catch (e) { }
+      doc.title = tituloDe(praia);
     }).catch(function (e) {
       if (praiaActual !== praia) return;
       estado.textContent = 'Não conseguimos ir buscar a previsão. Tenta outra vez daqui a pouco.';
@@ -1883,16 +1887,51 @@
 
   /* ------------------------------------------------------------ arranque */
 
-  /* O nome não identifica uma praia: há quatro «Praia dos Pescadores». O link
-     partilhado continua legível, mas leva a coordenada quando é preciso. */
-  function endereco(p) {
-    var repetido = PRAIAS.filter(function (x) { return x.n === p.n; }).length > 1;
-    return encodeURIComponent(p.n) + (repetido ? '@' + F.id(p) : '');
+  /* O ENDEREÇO DE CADA PRAIA É UMA PÁGINA: praiometro.pt/praia-do-furadouro/.
+     Até 28 nov 2026 era o fragmento, /#Praia%20do%20Furadouro — que o Google
+     não lê e que o WhatsApp mostrava como a página de entrada. As páginas são
+     geradas pelo _build/gerar.js a partir do cadeado (_build/dados/slugs.json);
+     aqui calcula-se o mesmo slug sem o carregar, pelo nome e, quando o nome se
+     repete, pelo concelho. Onde isso não chega lá (o campo `s` do ficheiro),
+     manda o ficheiro. A cópia desta regra está em _build/lib/slug.js e o
+     testar-slugs.js compara as duas nas praias todas. */
+  var PORSLUG = Object.create(null);
+  function slugificar(s) {
+    return normalizar(s).trim().replace(/\s+/g, '-');
   }
-  function doEndereco(h) {
+  function enderecar(d) {
+    var conta = Object.create(null), i, b;
+    for (i = 0; i < d.length; i++) { b = slugificar(d[i].n); conta[b] = (conta[b] || 0) + 1; }
+    for (i = 0; i < d.length; i++) {
+      if (!d[i].s) {
+        b = slugificar(d[i].n);
+        d[i].s = conta[b] > 1 && d[i].c ? b + '-' + slugificar(d[i].c) : b;
+      }
+      PORSLUG[d[i].s] = d[i];
+    }
+  }
+  function endereco(p) { return '/' + p.s + '/'; }
+  /* O título do separador, igual ao <title> da página gerada: o concelho vai
+     junto porque há quatro «Praia dos Pescadores», e não vai quando já está
+     no nome. */
+  function tituloDe(p) {
+    var n = ' ' + normalizar(p.n).replace(/\s+/g, ' ').trim() + ' ';
+    var c = normalizar(p.c || '').replace(/\s+/g, ' ').trim();
+    return p.n + (c && n.indexOf(' ' + c + ' ') < 0 ? ', ' + p.c : '') + ' — Praiómetro';
+  }
+  function doCaminho() {
+    var m = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(location.pathname);
+    return (m && PORSLUG[m[1]]) || null;
+  }
+  /* Os endereços de antes: /#Praia%20do%20Furadouro, com @coordenada quando o
+     nome se repete. Continuam por aí — em conversas do WhatsApp, nos favoritos
+     do browser, no histórico — e por isso continuam a abrir a praia. */
+  function doEnderecoAntigo(h) {
     if (!h) return null;
-    var k = h.lastIndexOf('@');
-    var nome = decodeURIComponent(k > 0 ? h.slice(0, k) : h);
+    var k = h.lastIndexOf('@'), nome;
+    /* Um `%` solto no fragmento (#100%) faz o decodeURIComponent rebentar, e
+       aqui dentro isso deitava abaixo a lista de praias inteira. */
+    try { nome = decodeURIComponent(k > 0 ? h.slice(0, k) : h); } catch (e) { return null; }
     var coord = k > 0 ? h.slice(k + 1) : '';
     return PRAIAS.find(function (x) { return x.n === nome && (!coord || F.id(x) === coord); })
         || PRAIAS.find(function (x) { return x.n === nome; }) || null;
@@ -2051,7 +2090,8 @@
     .then(function () { desenharConta(); });
 
   /* Absoluto, e é a única linha do ficheiro com um pedido relativo. De uma
-     página em /praia/x/ isto ia pedir /praia/x/data/praias.json e dar 404 —
+     página de praia (/praia-do-furadouro/) isto ia pedir
+     /praia-do-furadouro/data/praias.json e dar 404 —
      com a agravante de o GitHub Pages devolver HTML no 404, portanto o erro
      que aparecia era um SyntaxError de JSON, que não diz nada a ninguém.
      Tem de continuar igual, letra a letra, ao href do <link rel=preload>. */
@@ -2085,6 +2125,7 @@
            sequer aparecem no ecrã. O desempate é entre NOMES. */
         if (d[i].bl == null) d[i].bl = normalizar(d[i].n).length;
       }
+      enderecar(d);
       PRAIAS = d;
       desenharFavoritos();
       /* A troca do código já foi feita no arranque, fora desta cadeia. Aqui só
@@ -2103,8 +2144,20 @@
       if (atalhoPendente) { p = porId(atalhoPendente); atalhoPendente = null; }
       if (p) { escolher(p); return; }
 
+      /* O ENDEREÇO MANDA: /praia-do-furadouro/ abre essa praia. Na página
+         gerada e também na entrada, que é o que o service worker serve sem
+         rede para qualquer página de praia. */
+      p = doCaminho();
+      /* Um endereço antigo passa JÁ para o novo, antes de a previsão chegar:
+         se ela falhar, o endereço fica certo à mesma. É `replaceState` e não
+         uma navegação — não suja o histórico nem volta a pedir a página, e o
+         Google nunca indexou fragmentos, portanto não há nada a redireccionar
+         do lado dele. */
+      if (!p) {
+        p = doEnderecoAntigo((location.hash || '').slice(1));
+        if (p) try { history.replaceState(null, '', endereco(p)); } catch (e) { }
+      }
       /* Volta à última praia: quem abre isto abre-o quase sempre para a mesma. */
-      p = doEndereco((location.hash || '').slice(1));
       if (!p) {
         try {
           var g = JSON.parse(localStorage.getItem('pm:praia') || '{}');

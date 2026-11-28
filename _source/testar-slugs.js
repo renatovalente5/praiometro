@@ -22,7 +22,6 @@ function ok(m) { console.log('  ✓ ' + m); }
 
 const praias = ler('data/praias.json');
 const cadeado = ler('_build/dados/slugs.json');
-const semSlug = ler('_build/dados/sem-slug.json');
 const concelhos = ler('_build/dados/concelhos.json');
 
 /* ------------------------------------------------------------------- 1 */
@@ -72,20 +71,48 @@ console.log('\n== 2. as coordenadas do cadeado continuam a existir ==');
 }
 
 /* ------------------------------------------------------------------- 3 */
-console.log('\n== 3. nenhum slug mudou ==');
+/* O BROWSER TEM DE CHEGAR AO MESMO ENDEREÇO QUE O CADEADO. Desde 28 nov 2026
+   cada praia é uma página em /<slug>/, gerada a partir do cadeado; o app.js
+   não o carrega, calcula o slug do nome e do concelho (ou lê o campo `s`). Se
+   os dois divergirem numa praia, quem a escolhe na caixa de procura fica com
+   um endereço que dá 404 quando o partilha, e a página gerada abre a entrada
+   em vez da praia. Lê-se a função DO app.js, como a normalizar() acima — uma
+   cópia aqui dava razão a si própria. */
+console.log('\n== 3. o browser calcula o endereço do cadeado ==');
 {
-  const porId = new Map(praias.map(p => [S.id(p), p]));
-  let mudou = 0;
-  for (const [id, v] of Object.entries(cadeado)) {
-    const p = porId.get(id);
-    if (!p) continue;                       /* já contado no teste 2 */
-    const c = concelhos[id];
-    const base = S.slugificar(p.n);
-    const repetido = praias.filter(x => S.slugificar(x.n) === base).length > 1;
-    const esperado = repetido && c ? `${base}-${S.slugificar(c.co)}` : base;
-    if (esperado !== v.slug) { erro(`${id}: cadeado diz «${v.slug}», o nome de hoje dá «${esperado}»`); mudou++; }
+  const src = fs.readFileSync(path.join(RAIZ, 'assets/js/app.js'), 'utf8');
+  const tirar = (nome) => {
+    const m = src.match(new RegExp('function ' + nome + '\\([^)]*\\) \\{[\\s\\S]*?\\n {2}\\}'));
+    if (!m) erro(`não encontrei a ${nome}() em app.js — mudou de forma?`);
+    return m ? m[0] : '';
+  };
+  const corpo = [tirar('normalizar'), tirar('slugificar'), tirar('enderecar'), tirar('tituloDe')];
+  if (corpo.every(Boolean)) {
+    const app = new Function('var PORSLUG = Object.create(null);\n' + corpo.join('\n')
+      + '\nreturn { enderecar: enderecar, tituloDe: tituloDe, PORSLUG: PORSLUG };')();
+    const copia = JSON.parse(JSON.stringify(praias));
+    app.enderecar(copia);
+    const maus = copia.filter(p => !cadeado[S.id(p)] || cadeado[S.id(p)].slug !== p.s);
+    if (maus.length) {
+      erro(`${maus.length} praias com o endereço do browser diferente do cadeado:`);
+      maus.slice(0, 5).forEach(p => console.log(`      ${p.n} (${S.id(p)}): browser /${p.s}/, `
+        + `cadeado /${(cadeado[S.id(p)] || {}).slug || '—'}/`));
+      console.log('      (correr `node _source/gerar-slugs.js --escrever`, que escreve o campo s)');
+    } else ok(`nas ${copia.length} praias o browser chega ao endereço do cadeado`);
+
+    const comS = praias.filter(p => p.s);
+    const der = S.derivados(praias);
+    const aMais = comS.filter(p => der.get(S.id(p)) === p.s);
+    if (aMais.length) erro(`${aMais.length} praias trazem um campo s que o browser já calcula — `
+      + `sobra no ficheiro (ex.: ${aMais[0].n})`);
+    else ok(`${comS.length} praias levam o campo s, e todas precisam dele`);
+
+    /* O título do separador e o <title> da página gerada são o mesmo. */
+    const titMaus = praias.filter(p => app.tituloDe(p) !== S.titulo(p));
+    if (titMaus.length) erro(`${titMaus.length} títulos diferentes entre o app.js e o gerador `
+      + `(ex.: «${app.tituloDe(titMaus[0])}» / «${S.titulo(titMaus[0])}»)`);
+    else ok(`o título do separador e o da página gerada coincidem nas ${praias.length}`);
   }
-  if (!mudou) ok('todos os slugs continuam a sair iguais do nome e do concelho');
 }
 
 /* ------------------------------------------------------------------- 4 */
@@ -103,28 +130,26 @@ console.log('\n== 4. o cadeado é consistente ==');
   const sem = Object.keys(cadeado).filter(id => !cadeado[id].n || !cadeado[id].co);
   if (sem.length) erro(`${sem.length} entradas sem nome ou sem concelho`);
   else ok('todas trazem nome, concelho e distrito');
+
+  /* As praias vivem na raiz do site, ao lado das pastas dele. */
+  const reservados = slugs.filter(s => S.RESERVADOS.has(s));
+  if (reservados.length) erro(`slugs com nome de pasta do site: ${reservados.join(', ')}`);
+  else ok('nenhum tem o nome de uma pasta do site (assets, praias, metodologia…)');
 }
 
 /* ------------------------------------------------------------------- 5 */
-console.log('\n== 5. toda a praia está no cadeado ou na lista das que ficam de fora ==');
+/* TODA a praia tem endereço. Até 28 nov 2026 seis ficavam de fora (nome
+   repetido no mesmo concelho); com uma página por praia, uma praia sem
+   endereço era uma praia que não se podia partilhar. Ganharam o lado:
+   praia-do-barril-oeste e praia-do-barril-leste. */
+console.log('\n== 5. toda a praia tem endereço ==');
 {
-  const orfas = praias.filter(p => !cadeado[S.id(p)] && !semSlug[S.id(p)]);
+  const orfas = praias.filter(p => !cadeado[S.id(p)]);
   if (orfas.length) {
-    erro(`${orfas.length} praias sem endereço e sem justificação:`);
+    erro(`${orfas.length} praias sem endereço:`);
     orfas.slice(0, 5).forEach(p => console.log(`      ${p.n} (${S.id(p)})`));
     console.log('      (correr `node _source/gerar-slugs.js` para ver o que fazer)');
-  } else ok(`${praias.length} praias = ${Object.keys(cadeado).length} com endereço + ${Object.keys(semSlug).length} sem`);
-
-  /* As que ficam de fora são uma decisão, não um acidente: o nome repete-se
-     dentro do mesmo concelho e não há como distinguir as duas. Se a lista
-     crescer sozinha, alguém tem de olhar para ela. */
-  const ESPERADAS_SEM_SLUG = 6;
-  const n = Object.keys(semSlug).length;
-  if (n !== ESPERADAS_SEM_SLUG) {
-    erro(`ficam de fora ${n} praias, e a decisão tomada foram ${ESPERADAS_SEM_SLUG}. ` +
-         'Se a mudança é de propósito, actualiza o número neste teste.');
-    Object.entries(semSlug).forEach(([id, v]) => console.log(`      ${v.n} — ${v.co} (${id})`));
-  } else ok(`${n} de fora, as mesmas de sempre (nome repetido no mesmo concelho)`);
+  } else ok(`as ${praias.length} praias têm endereço`);
 }
 
 /* ------------------------------------------------------------------- 6 */

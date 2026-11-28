@@ -108,6 +108,18 @@ jobs:
         with:
           path: _site
 
+      # O MESMO _site/, para a Cloudflare, num tar: o job que publica lá não
+      # volta a montar nada (ver o job `cloudflare`).
+      - name: Embrulhar para a Cloudflare
+        run: tar -czf "$RUNNER_TEMP/site.tgz" -C _site .
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site
+          path: ${{ runner.temp }}/site.tgz
+          if-no-files-found: error
+          retention-days: 7
+
   publicar:
     needs: construir
     runs-on: ubuntu-latest
@@ -121,10 +133,90 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v5
 
+  # A CLOUDFLARE (desde 28 nov 2026): o mesmo _site/, num Worker só de
+  # ficheiros, «praiometro-site», na route praiometro.pt/*. Enquanto houver
+  # resolvedores com os nameservers antigos em cache (até ~28 h depois da
+  # troca), o GitHub Pages continua a receber a mesma publicação, no job de
+  # cima; depois sai.
+  #
+  # TEM O TOKEN, E POR ISSO NÃO FAZ CHECKOUT NEM CORRE NADA DO REPOSITÓRIO (o
+  # modelo do Armazém dos Pneus): um wrangler.jsonc do repositório pode correr
+  # um build.command com o token no ambiente, e o token publica qualquer Worker
+  # da conta — o da conta das pessoas incluído. A config do wrangler está
+  # escrita AQUI, e só muda isto quem pode mudar workflows.
+  #
+  # Precisa do segredo CLOUDFLARE_API_TOKEN (personalizado: Account › Workers
+  # Scripts: Edit; Account › Account Settings: Read; Zone praiometro.pt ›
+  # Workers Routes: Edit) e das variáveis CLOUDFLARE_ACCOUNT_ID e
+  # CLOUDFLARE_ZONE_ID. Sem eles FALHA, de propósito: mais vale um CI vermelho
+  # do que publicações que não chegam ao site.
+  #
+  # html_handling auto-trailing-slash: /praia-do-furadouro dá 307 para
+  # /praia-do-furadouro/ (no Pages era 301), e /privacidade.html dá 307 para
+  # /privacidade — a privacidade tem noindex, por isso o canonical com .html
+  # não pesa a ninguém.
+  cloudflare:
+    needs: construir
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: site
+          path: publicar
+
+      # O último sítio antes do token: nada de ligações simbólicas (uma para
+      # /proc/self/environ publicava o ambiente do wrangler, com o token),
+      # nada de caminhos com «..», e nada do que a lista de permissões do
+      # _build/gerar.js recusa.
+      - name: Abrir e conferir o que vai ser publicado
+        working-directory: publicar
+        env:
+          ZONA_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: |
+          test "$(ls -A)" = "site.tgz" || { echo "o artefacto traz mais do que o site.tgz: $(ls -A | tr '\n' ' ')"; exit 1; }
+          tar -tzf site.tgz > nomes.txt
+          tar -tvzf site.tgz > tipos.txt
+          if grep -Eq '(^/|(^|/)\.\.(/|$))' nomes.txt; then echo "caminhos proibidos no embrulho"; exit 1; fi
+          if grep -Evq '^[-d]' tipos.txt; then echo "ligações ou ficheiros especiais no embrulho"; grep -Ev '^[-d]' tipos.txt; exit 1; fi
+          rm nomes.txt tipos.txt
+          mkdir _site && tar -xzf site.tgz -C _site && rm site.tgz
+          test -f _site/index.html && test -f _site/praia-do-furadouro/index.html || { echo "FALTA a entrada ou as praias"; exit 1; }
+          test -z "$(find _site -type l)"             || { echo "ligações simbólicas no _site"; exit 1; }
+          test -z "$(find _site ! -type f ! -type d)" || { echo "ficheiros especiais no _site"; exit 1; }
+          for x in _source _build .github .git conta movel wrangler.jsonc wrangler.toml .dev.vars .env; do
+            test ! -e "_site/$x" || { echo "$x NÃO devia ser publicado"; exit 1; }
+          done
+          test -z "$(find _site -name '*.md' -o -name '*.py' -o -name '*.yml')" || { echo "documentação ou código no _site"; exit 1; }
+          [[ "$ZONA_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "CLOUDFLARE_ZONE_ID em falta ou estranho"; exit 1; }
+          cat > wrangler.json <<JSON
+          {
+            "name": "praiometro-site",
+            "compatibility_date": "2026-09-30",
+            "assets": { "directory": "./_site", "html_handling": "auto-trailing-slash", "not_found_handling": "404-page" },
+            "routes": [ { "pattern": "praiometro.pt/*", "zone_id": "$ZONA_ID" } ],
+            "workers_dev": false,
+            "preview_urls": false
+          }
+          JSON
+          cat wrangler.json
+          echo "ok: $(find _site -type f | wc -l | tr -d ' ') ficheiros"
+
+      # Fixada pelo commit (o comentário diz a etiqueta): corre com o token.
+      - name: Publicar na Cloudflare
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.141.0'
+          workingDirectory: publicar
+          command: deploy --config wrangler.json
+
   # Depois de estar no ar. Não trava a publicação — já foi — mas deixa o
   # workflow a vermelho, que é o sinal de que alguém tem de olhar.
+  # Com -L: na Cloudflare o /404.html e o /privacidade.html dão 307 para o
+  # endereço sem .html, e o que conta é a página chegar.
   cheirar:
-    needs: publicar
+    needs: [publicar, cloudflare]
     runs-on: ubuntu-latest
     steps:
       - name: O que tem de dar 200
@@ -135,7 +227,7 @@ jobs:
                    /praia-do-furadouro/ /praia-do-barril-leste/ \
                    /data/praias.json /assets/css/estilo.css \
                    /assets/css/texto.css /manifest.webmanifest; do
-            c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
+            c=$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
             echo "  $u -> $c"
             [ "$c" = "200" ] || { echo "::error::$u devolveu $c"; exit 1; }
           done
@@ -155,7 +247,7 @@ jobs:
       # exactamente quando está tudo bem.
       - name: A privacidade continua fora do Google, e a entrada dentro
         run: |
-          priv=$(curl -sS --max-time 20 https://praiometro.pt/privacidade.html)
+          priv=$(curl -sSL --max-time 20 https://praiometro.pt/privacidade.html)
           entrada=$(curl -sS --max-time 20 https://praiometro.pt/)
 
           if ! printf '%s' "$priv" | grep -q 'name="robots" content="noindex, follow"'; then

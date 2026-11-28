@@ -1110,6 +1110,14 @@ SESSAO = """localStorage.setItem('pm:api', '%s');
   fornecedor:'%s', email:'%s', nome:'%s'}))"""
 c=novo(375,812,True)
 try:
+    # A caixa da conta só se decide depois de o app.js correr; no primeiro
+    # arranque de um Chrome novo isso pode passar dos 2,6s do novo(). Espera-se
+    # até 6s que a caixa esteja decidida — se o «Entrar» nunca aparecer, a
+    # verificação de baixo continua a chumbar.
+    for _ in range(30):
+        if c.js("!!(window.Conta && (!document.getElementById('conta-entrar').hidden || !document.getElementById('conta-menu').hidden || !window.Conta.disponivel()))") in (True, 'true'):
+            break
+        time.sleep(.2)
     d=json.loads(c.js("""JSON.stringify({
       entrar:!document.getElementById('conta-entrar').hidden,
       menu:!document.getElementById('conta-menu').hidden,
@@ -1233,6 +1241,24 @@ try:
     okr2 = 'id_token' not in r2['hash'] and not r2['activa'] and 'entrada' in r2['estado']
     print('  regresso que não é nosso     %s  %s' % ('✓' if okr2 else '✗', json.dumps(r2, ensure_ascii=False)))
     if not okr2: erro('um regresso com outro state não foi recusado: %s'%r2)
+    # o porquê fica registado — o motivo e os NOMES dos parâmetros, nunca o token
+    diag = json.loads(c.js("sessionStorage.getItem('pm:entrada-falha') || 'null'") or 'null')
+    okd = bool(diag) and diag.get('motivo')=='regresso-desconhecido' and diag.get('parametros')=='id_token,state' \
+          and 'a.b.c' not in json.dumps(diag)
+    print('  o porquê fica registado      %s  %s' % ('✓' if okd else '✗', json.dumps(diag, ensure_ascii=False)))
+    if not okd: erro('a falha da entrada não deixou o porquê (ou deixou o token): %s'%diag)
+    # a mala perdida no separador encontra-se no aparelho, pelo state
+    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=1.0)
+    c.js("localStorage.clear(); sessionStorage.clear(); localStorage.setItem('pm:api', '%s')" % API_MORTA)
+    c.js("var m = %s; m.criada = Date.now(); localStorage.setItem('pm:entrada:' + m.estado, JSON.stringify(m))"
+         % json.dumps(dict(mala, estado='F'*32)))
+    c.abrir('about:blank', espera=0.3)
+    c.abrir('http://127.0.0.1:%d/#code=c.1&id_token=a.b.c&state=%s'%(PORTA, 'F'*32), espera=3.5)
+    r5 = json.loads(c.js("""JSON.stringify({hash:location.hash, ficou:localStorage.getItem('pm:entrada:' + 'F'.repeat(32)),
+      diag:sessionStorage.getItem('pm:entrada-falha')})"""))
+    okr5 = r5['hash']=='#Praia%20de%20Carcavelos' and r5['ficou'] is None and r5['diag'] is None
+    print('  mala perdida no separador    %s  %s' % ('✓' if okr5 else '✗', json.dumps(r5, ensure_ascii=False)))
+    if not okr5: erro('a mala guardada no aparelho não serviu ao regresso: %s'%r5)
     r3 = regresso(mala, 'state=' + 'E'*32 + '&error=user_cancelled_authorize')
     okr3 = r3['hash']=='#Praia%20de%20Carcavelos' and not r3['activa'] and not r3['estado'] and not r3['aberto']
     print('  desistir não é erro          %s  %s' % ('✓' if okr3 else '✗', json.dumps(r3, ensure_ascii=False)))

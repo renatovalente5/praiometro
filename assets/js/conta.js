@@ -53,6 +53,11 @@
      os outros sites que lá vivem, e portanto um localStorage só. */
   var CHAVE_SESSAO = 'pm:sessao';
   var CHAVE_IDA = 'pm:entrada';
+  /* A mala da ida também fica no localStorage, com o state no nome: se o
+     separador perder o sessionStorage na ida e volta à Apple ou ao Google,
+     o regresso encontra-a na mesma. Vale 15 minutos e sai ao ser usada. */
+  var PREFIXO_IDA = 'pm:entrada:';
+  var IDA_VALE = 15 * 60 * 1000;
   var sessao = null;
   var ouvintes = [];
 
@@ -118,7 +123,8 @@
     if (!(window.crypto && crypto.getRandomValues)) return Promise.reject(new Error('contexto-inseguro'));
     /* A praia que está aberta vai na mala e volta no regresso: os dois só
        aceitam voltar à raiz, sem o #praia. */
-    var ida = { fornecedor: fornecedor, estado: aleatorio(24), nonce: aleatorio(32), volta: location.hash || '' };
+    var ida = { fornecedor: fornecedor, estado: aleatorio(24), nonce: aleatorio(32), volta: location.hash || '',
+      criada: new Date().getTime() };
     var texto = JSON.stringify(ida);
     /* Sem a mala não há regresso possível: mais vale não sair da página do
        que mandar a pessoa ao Google ou à Apple para voltar a um erro.
@@ -129,6 +135,10 @@
     } catch (e) {
       return Promise.reject(new Error('armazenamento-bloqueado'));
     }
+    try {
+      limparMalasVelhas();
+      localStorage.setItem(PREFIXO_IDA + ida.estado, texto);
+    } catch (e) { }
     location.href = ir(location.origin + '/', ida.estado, ida.nonce);
     return Promise.resolve();
   }
@@ -140,34 +150,70 @@
     var h = (location.hash || '').slice(1);
     if (!/(^|&)(id_token|error)=/.test(h)) return Promise.resolve(null);
     var p = new URLSearchParams(h);
-    var ida = null;
+    var veio = p.get('state') || '';
+    var ida = null, deOnde = 'separador';
     try { ida = JSON.parse(sessionStorage.getItem(CHAVE_IDA) || 'null'); } catch (e) { }
+    if ((!ida || ida.estado !== veio) && veio) {
+      var guardada = null;
+      try { guardada = JSON.parse(localStorage.getItem(PREFIXO_IDA + veio) || 'null'); } catch (e) { }
+      if (guardada && new Date().getTime() - (guardada.criada || 0) < IDA_VALE) { ida = guardada; deOnde = 'aparelho'; }
+    }
     try { sessionStorage.removeItem(CHAVE_IDA); } catch (e) { }
+    try { if (veio) localStorage.removeItem(PREFIXO_IDA + veio); } catch (e) { }
     history.replaceState(null, '', location.pathname + location.search + ((ida && ida.volta) || ''));
 
+    /* PORQUÊ, quando falha: o motivo e os NOMES dos parâmetros que voltaram —
+       nunca os valores, que trazem o token — ficam na consola e neste
+       separador. Sem isto, uma entrada recusada não deixava rasto nenhum. */
+    function falhou(motivo, extra) {
+      var nomes = [];
+      p.forEach(function (v, k) { nomes.push(k); });
+      var d = { motivo: motivo, fornecedor: ida && ida.fornecedor, mala: ida ? deOnde : 'nenhuma',
+        parametros: nomes.join(','), erro: p.get('error') || '', extra: extra || '', quando: new Date().toISOString() };
+      try { sessionStorage.setItem('pm:entrada-falha', JSON.stringify(d)); } catch (e) { }
+      try { console.warn('Praiómetro: a entrada falhou ' + JSON.stringify(d)); } catch (e) { }
+      return new Error(motivo);
+    }
+
     if (!ida || !p.get('state') || p.get('state') !== ida.estado) {
-      return Promise.reject(new Error('regresso-desconhecido'));
+      return Promise.reject(falhou('regresso-desconhecido', !ida ? 'sem mala'
+        : !p.get('state') ? 'sem state' : 'state com ' + p.get('state').length + ' letras, a mala tem ' + (ida.estado || '').length));
     }
     var erro = p.get('error');
     if (erro) {
       /* Desistir no ecrã do Google ou da Apple não é um erro: a pessoa mudou de ideias. */
       var desistiu = erro === 'access_denied' || erro === 'user_cancelled_authorize';
-      return Promise.reject(new Error(desistiu ? 'cancelado' : erro));
+      return Promise.reject(desistiu ? new Error('cancelado') : falhou(erro));
     }
     var idToken = p.get('id_token');
-    if (!idToken) return Promise.reject(new Error('sem-token'));
+    if (!idToken) return Promise.reject(falhou('sem-token'));
     return fetch(API + '/entrar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fornecedor: ida.fornecedor, id_token: idToken, nonce: ida.nonce })
     }).then(function (r) {
       return r.json().then(function (d) {
-        if (!r.ok || !d || !d.token) throw new Error('entrada recusada: ' + r.status);
+        if (!r.ok || !d || !d.token) throw falhou('recusada pela conta', r.status + ' ' + ((d && d.erro) || ''));
         var s = { token: d.token, id: d.id, fornecedor: d.fornecedor, nome: d.nome || '', email: d.email || '' };
         guardarSessao(s);
         return s;
       });
     });
+  }
+
+  /* As malas de entradas que nunca voltaram (a pessoa fechou o separador do
+     Google a meio) não ficam no aparelho para sempre. */
+  function limparMalasVelhas() {
+    var agora = new Date().getTime(), velhas = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf(PREFIXO_IDA) === 0) {
+        var m = null;
+        try { m = JSON.parse(localStorage.getItem(k)); } catch (e) { }
+        if (!m || agora - (m.criada || 0) > IDA_VALE) velhas.push(k);
+      }
+    }
+    velhas.forEach(function (k) { localStorage.removeItem(k); });
   }
 
   function sair() {

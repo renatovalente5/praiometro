@@ -1441,7 +1441,35 @@
 
   /* ---------------------------------------------------------- favoritos */
 
-  var F = window.Favoritos;
+  /* UM FICHEIRO QUE NÃO CHEGA NÃO PODE LEVAR A PÁGINA. O favoritos.js e o
+     conta.js carregam antes deste, e quando um deles falhava — ligação que
+     cai a meio, um bloqueador, um deploy a meio — o `F.aoMudar` e o
+     `C.aoMudar` lá em baixo davam TypeError ao nível de cima: morria tudo o
+     que vem depois, incluindo o fetch da lista de praias, e não havia procura
+     nem previsão. Aconteceu a 28 nov com o conta.js. Cada um tem agora um
+     substituto inerte, e a previsão não depende de nenhum dos dois.
+
+     Sem um dos dois, a ESTRELA ESCONDE-SE. Sem o favoritos.js não há onde
+     guardar. Sem o conta.js não se sabe se há sessão, e quem a tem marcava
+     uma praia que não chegava à conta nem ficava na fila: na visita seguinte
+     a conta — que manda depois da primeira fusão — desfazia-a. As praias já
+     guardadas continuam na tira. A secção 5c do verificar.py bloqueia cada um. */
+  var F = window.Favoritos || {
+    /* A chave faz falta à mesma — os atalhos, o endereço e a última praia
+       vivem dela — e é a do favoritos.js e do _build/lib/slug.js. */
+    id: function (p) { return p ? Number(p.la).toFixed(4) + ',' + Number(p.lo).toFixed(4) : ''; },
+    lista: function () { return []; },
+    tem: function () { return false; },
+    limite: 0,
+    alternar: function () { },
+    fundir: function () { return { lista: [], deixados: [] }; },
+    substituir: function () { return { lista: [], deixados: [] }; },
+    guardarAntesDeEntrar: function () { },
+    reporDeAntesDeEntrar: function () { return false; },
+    resolver: function () { return []; },
+    aoMudar: function () { }
+  };
+  if (!(window.Favoritos && window.Conta) && el('v-estrela')) el('v-estrela').hidden = true;
   var coresFav = {};        /* id da praia -> cor de hoje, durante esta visita */
   var LEGENDA = { verde: 'hoje vai dar praia', amarelo: 'hoje assim-assim', vermelho: 'hoje não vale a pena' };
 
@@ -1534,7 +1562,32 @@
 
   /* -------------------------------------------------------------- conta */
 
-  var C = window.Conta;
+  /* O substituto do conta.js (ver os favoritos, acima): ninguém tem sessão e
+     o «Entrar» não aparece. Vale também quando é o favoritos.js que falta,
+     com o conta.js cá: a conta existe para levar as praias guardadas, e
+     contra o substituto delas a sincronização marcava o aparelho como fundido
+     sem ter fundido nada — as praias marcadas antes de entrar perdiam-se na
+     visita seguinte. A sessão guardada fica onde está, para a próxima visita. */
+  var C = (window.Favoritos && window.Conta) || {
+    disponivel: function () { return false; },
+    activa: function () { return false; },
+    quem: function () { return null; },
+    entrar: function () { return Promise.reject(new Error('sem-conta')); },
+    sair: function () { return Promise.resolve(); },
+    tratarRegresso: function () { return Promise.resolve(null); },
+    lerNuvem: function () { return Promise.resolve([]); },
+    juntarNuvem: function () { return Promise.resolve(null); },
+    apagarNuvem: function () { return Promise.resolve([]); },
+    pendentes: function () { return []; },
+    adiar: function () { },
+    cumprido: function () { },
+    esquecerRemocoes: function () { },
+    jaFundiu: function () { return false; },
+    marcarFundido: function () { },
+    drenar: function () { return Promise.resolve([]); },
+    apagarConta: function () { return Promise.reject(new Error('sem-conta')); },
+    aoMudar: function () { }
+  };
 
   /* Uma silhueta neutra, só para quando não há email nenhum — as sessões da
      Apple de antes de lhe pedirmos o email. A maçã esteve aqui e não dizia

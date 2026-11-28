@@ -1350,6 +1350,126 @@ try:
     if not ok: erro('armazenamento bloqueado: %s'%d)
 finally: c.fechar()
 
+print('\n== 5c. sem o conta.js, ou sem o favoritos.js ==')
+# UM FICHEIRO QUE NÃO CHEGA NÃO PODE LEVAR A PÁGINA. O app.js usava o
+# `window.Conta` e o `window.Favoritos` ao nível de cima, e sem um deles dava
+# TypeError: a lista de praias nunca chegava a ser pedida, e não havia procura
+# nem previsão. Viu-se a 28 nov com o servidor local a deixar cair o conta.js
+# (net::ERR_SOCKET_NOT_CONNECTED); lá fora basta uma rede que cai a meio, um
+# bloqueador ou um deploy a meio.
+#
+# É o próprio Chrome que recusa o ficheiro (Network.setBlockedURLs), antes da
+# primeira navegação, e pede-se à página o que ela tem de continuar a fazer:
+# encontrar Carcavelos, abrir a previsão, e nenhum erro pelo caminho. E o que
+# tem de sair: a estrela, e a conta, que fica inerte também sem o favoritos.js
+# (o conta.js está cá, mas a sincronização trabalharia contra o substituto das
+# praias). Por isso a página arranca COM sessão — numa porta morta, como na
+# secção 5 — e com Carcavelos guardada.
+#
+# A CHAVE DE CARCAVELOS vem do favoritos.js verdadeiro, corrido no Node: sem
+# ele, o app.js usa uma cópia da regra, e é contra o original que se confere.
+_CHAVE_5C = _sp.run(['node', '-e',
+    "global.window = global; global.addEventListener = function () {};"
+    "global.localStorage = { getItem: function () { return null; }, setItem: function () {} };"
+    "require(%s);"
+    "var p = require(%s).find(function (x) { return x.n === 'Praia de Carcavelos'; });"
+    "process.stdout.write(p ? window.Favoritos.id(p) : '')"
+    % (json.dumps(os.path.join(RAIZ, 'assets', 'js', 'favoritos.js')),
+       json.dumps(os.path.join(RAIZ, 'data', 'praias.json')))],
+    capture_output=True, text=True).stdout.strip()
+_ARRANQUE_5C = r"""window.__erros = [];
+  addEventListener('error', function (e) { window.__erros.push(String(e.message)); });
+  addEventListener('unhandledrejection', function (e) { window.__erros.push('promessa: ' + e.reason); });
+  try {
+    localStorage.setItem('pm:api', 'http://127.0.0.1:9');
+    localStorage.setItem('pm:sessao', JSON.stringify({ token: 'TOKENDEENSAIOcomQUARENTAeTRESletras_abcdefg',
+      id: '00000000-0000-4000-8000-000000000009', fornecedor: 'google', email: 'a@b.pt', nome: 'Zé Teste' }));
+    localStorage.setItem('pm:favoritos', JSON.stringify([{ id: %s, n: 'Praia de Carcavelos', t: 1 }]));
+  } catch (e) { }""" % json.dumps(_CHAVE_5C)
+if not _CHAVE_5C:
+    erro('a secção 5c não conseguiu a chave de Carcavelos do favoritos.js (Node) — não mediu nada')
+for _bloq, _glob, _naTira in ([('conta.js', 'Conta', 1), ('favoritos.js', 'Favoritos', 0)]
+                              if _CHAVE_5C else []):
+    antes = len(falhas)
+    c = Chrome(porta=livre())
+    try:
+        c.cmd('Emulation.setDeviceMetricsOverride', width=375, height=812, deviceScaleFactor=1, mobile=True)
+        c.cmd('Page.enable')
+        c.cmd('Network.enable')
+        c.cmd('Network.setBlockedURLs', urls=['*/assets/js/' + _bloq + '*'])
+        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=_ARRANQUE_5C)
+        c.cmd('Page.navigate', url='http://127.0.0.1:%d/' % PORTA)
+        time.sleep(2.6)
+        # O ENSAIO TEM DE TER PEGADO: o ficheiro em falta, o apanha-erros e a
+        # sessão no sítio. Um Chrome que ignorasse o bloqueio media a página
+        # inteira e dizia ✓ — a guarda cega de sempre.
+        pegou = json.loads(c.js("JSON.stringify({ falta: typeof window.%s === 'undefined',"
+                                " apanha: Array.isArray(window.__erros),"
+                                " sessao: !!localStorage.getItem('pm:sessao') })" % _glob))
+        if not all(pegou.values()):
+            erro('sem o %s: o ensaio não pegou (%s), e a secção não mediu nada' % (_bloq, pegou))
+            continue
+        # A PROCURA RESPONDE, o que quer dizer que o app.js chegou ao fim e pediu
+        # a lista de praias. Pergunta-se até ela chegar: é um fetch.
+        n, t0 = 0, time.time()
+        while time.time() - t0 < 15:
+            n = c.js(r"""(function(){ var cx = document.getElementById('procura');
+              cx.focus(); cx.value = 'carcavelos';
+              cx.dispatchEvent(new Event('input', {bubbles: true}));
+              return document.querySelectorAll('#sugestoes .sugestao[data-i]').length; })()""") or 0
+            if n > 0:
+                break
+            time.sleep(.25)
+        if n <= 0:
+            erro('sem o %s, a procura por «carcavelos» não deu sugestão nenhuma em 15 s '
+                 '(erros na página: %s)' % (_bloq, c.js("JSON.stringify(window.__erros)")))
+            continue
+        # E O ENTER ABRE A PREVISÃO. O sinal é o `pm:praia`, que o escolher() só
+        # escreve com o cartão desenhado, e traz a chave com que a praia ficou.
+        for tipo in ('rawKeyDown', 'keyUp'):
+            c.cmd('Input.dispatchKeyEvent', type=tipo, key='Enter', code='Enter',
+                  windowsVirtualKeyCode=13, nativeVirtualKeyCode=13)
+        t0 = time.time()
+        while True:
+            aberta = json.loads(c.js(r"""JSON.stringify((function(){
+              var p = null; try { p = JSON.parse(localStorage.getItem('pm:praia') || 'null'); } catch (e) {}
+              return { praia: p, dias: document.querySelectorAll('.dia').length,
+                       resultado: !document.getElementById('resultado').hidden }; })())"""))
+            veio = bool(aberta['praia'] and aberta['dias'] >= 6 and aberta['resultado'])
+            if veio or time.time() - t0 > 40:
+                break
+            time.sleep(.3)
+        if not veio:
+            estado = c.js("(document.getElementById('procura-estado')||{}).textContent") or ''
+            (semMedida if aPedirPrevisao(estado) else erro)(
+                'sem o %s, a previsão de Carcavelos não abriu em 40 s (o ecrã diz %r; %s)'
+                % (_bloq, estado, json.dumps(aberta, ensure_ascii=False)))
+        elif aberta['praia'].get('n') != 'Praia de Carcavelos':
+            erro('sem o %s, o Enter abriu %r em vez de Carcavelos' % (_bloq, aberta['praia']))
+        elif aberta['praia'].get('id') != _CHAVE_5C:
+            erro('sem o %s, Carcavelos ficou guardada com a chave %r, e a do favoritos.js é %r'
+                 % (_bloq, aberta['praia'].get('id'), _CHAVE_5C))
+        erros = json.loads(c.js("JSON.stringify(window.__erros)"))
+        if erros:
+            erro('sem o %s, a página atirou: %s' % (_bloq, erros[:3]))
+        ui = json.loads(c.js(r"""JSON.stringify({
+          estrela: getComputedStyle(document.getElementById('v-estrela')).display !== 'none',
+          entrar: !document.getElementById('conta-entrar').hidden,
+          menu: !document.getElementById('conta-menu').hidden,
+          tira: document.querySelectorAll('#favoritos:not([hidden]) .fav').length })"""))
+        if ui['estrela']:
+            erro('sem o %s, a estrela continua à vista' % _bloq)
+        if ui['entrar'] or ui['menu']:
+            erro('sem o %s e com uma sessão guardada, a conta não ficou inerte: %s' % (_bloq, ui))
+        if ui['tira'] != _naTira:
+            erro('sem o %s, a tira das praias guardadas tem %d (e devia ter %d)'
+                 % (_bloq, ui['tira'], _naTira))
+        if len(falhas) == antes:
+            print('  sem o %-13s ✓ procura e %s, 0 erros; sem estrela, conta inerte, tira com %d'
+                  % (_bloq, 'previsão' if veio else 'previsão por medir', ui['tira']))
+    finally:
+        c.fechar()
+
 print('\n== 6. página de privacidade ==')
 for w,h,mob,rot in [(375,812,True,'telemóvel'),(1280,900,False,'computador')]:
     c=Chrome(porta=livre())

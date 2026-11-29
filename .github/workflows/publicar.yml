@@ -1,8 +1,12 @@
 # Publica o site.
 # =============================================================
+# O site vive na Cloudflare desde 28 nov 2026 (Worker só de ficheiros
+# «praiometro-site», job `cloudflare`). O GitHub Pages ficou mais ~28 h, para
+# os resolvedores com os nameservers antigos em cache, e saiu a 29 nov 2026.
+#
 # Até 5 de Agosto de 2026 quem montava o site era o Jekyll do GitHub Pages, a
-# partir da branch. Passou a ser o _build/gerar.js, e o Pages recebe o
-# resultado como artefacto.
+# partir da branch. Passou a ser o _build/gerar.js — e é ele que monta o _site/
+# que hoje vai para a Cloudflare.
 #
 # Duas razões, e a segunda é a que obriga:
 #
@@ -23,15 +27,17 @@
 # GitHub desactiva workflows agendados em repositórios públicos ao fim de 60
 # dias sem commits, e que um deploy por artefacto não conta como commit.
 #
-# VOLTAR ATRÁS, se isto correr mal. É PUT e não POST — o POST cria uma
-# propriedade Pages nova e falha com 409 numa que já existe:
+# VOLTAR ATRÁS para o GitHub Pages, se a Cloudflare correr mal. O Pages foi
+# APAGADO, por isso é POST (cria a propriedade de novo):
 #
-#   gh api -X PUT repos/renatovalente5/praiometro/pages \
-#     -f build_type=legacy -f 'source[branch]=main' -f 'source[path]=/'
+#   gh api -X POST repos/renatovalente5/praiometro/pages -f build_type=workflow
 #
-# O _config.yml continua no repositório precisamente para esse dia: é ele que
-# volta a esconder o _source/ e a documentação interna quando o Jekyll manda.
-# Confirmar a seguir que /MODELO.md volta a dar 404.
+# e repor o passo `actions/upload-pages-artifact` no `construir` e o job
+# `publicar` (actions/deploy-pages, com `pages: write` + `id-token: write` e o
+# environment github-pages) — estão no histórico do git, no commit anterior a
+# «O GitHub Pages sai». O _site/CNAME continua a ser gerado para esse dia. E
+# os registos A/CNAME na Cloudflare passam a DNS only, para o Pages ter
+# certificado.
 
 name: Publicar
 
@@ -40,16 +46,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Mínimo em cada sítio: quem constrói só lê o repositório. O `pages: write` e
-# o `id-token: write` vivem só no job que publica — é ele que precisa do JWT
-# OIDC com que o Pages confirma que o deploy vem de uma origem autorizada.
+# Mínimo em cada sítio: todos os jobs só lêem o repositório. Quem publica na
+# Cloudflare fá-lo com o token dela, não com permissões do GitHub.
 permissions:
   contents: read
 
 # Um deploy de cada vez. `cancel-in-progress: false` porque cancelar um deploy
-# a meio deixa o Pages num estado que ninguém quer depurar; mais vale esperar.
+# a meio deixa o site num estado que ninguém quer depurar; mais vale esperar.
 concurrency:
-  group: pages
+  group: publicar
   cancel-in-progress: false
 
 jobs:
@@ -101,15 +106,8 @@ jobs:
           test -s _site/CNAME || { echo "::error::_site/CNAME vazio ou em falta"; exit 1; }
           grep -qx 'praiometro.pt' _site/CNAME || { echo "::error::CNAME errado"; exit 1; }
 
-      # Sem `configure-pages`: só serve para dar base_url/base_path a
-      # frameworks (Next, Nuxt, Gatsby, SvelteKit). Aqui o site é servido na
-      # raiz de um domínio próprio e não há nada para configurar.
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: _site
-
-      # O MESMO _site/, para a Cloudflare, num tar: o job que publica lá não
-      # volta a montar nada (ver o job `cloudflare`).
+      # O _site/, para a Cloudflare, num tar: o job que publica lá não volta a
+      # montar nada (ver o job `cloudflare`).
       - name: Embrulhar para a Cloudflare
         run: tar -czf "$RUNNER_TEMP/site.tgz" -C _site .
 
@@ -120,24 +118,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publicar:
-    needs: construir
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@v5
-
-  # A CLOUDFLARE (desde 28 nov 2026): o mesmo _site/, num Worker só de
-  # ficheiros, «praiometro-site», na route praiometro.pt/*. Enquanto houver
-  # resolvedores com os nameservers antigos em cache (até ~28 h depois da
-  # troca), o GitHub Pages continua a receber a mesma publicação, no job de
-  # cima; depois sai.
+  # A CLOUDFLARE (desde 28 nov 2026; sozinha desde 29 nov, quando o GitHub
+  # Pages saiu): o _site/, num Worker só de ficheiros, «praiometro-site», na
+  # route praiometro.pt/*.
   #
   # TEM O TOKEN, E POR ISSO NÃO FAZ CHECKOUT NEM CORRE NADA DO REPOSITÓRIO (o
   # modelo do Armazém dos Pneus): um wrangler.jsonc do repositório pode correr
@@ -216,7 +199,7 @@ jobs:
   # Com -L: na Cloudflare o /404.html e o /privacidade.html dão 307 para o
   # endereço sem .html, e o que conta é a página chegar.
   cheirar:
-    needs: [publicar, cloudflare]
+    needs: cloudflare
     runs-on: ubuntu-latest
     steps:
       - name: O que tem de dar 200

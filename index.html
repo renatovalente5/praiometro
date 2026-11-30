@@ -274,14 +274,16 @@
       <p class="vazio__texto">Começa por escrever o nome de uma praia — ou carrega no alfinete para usar a tua localização.</p>
       <!-- Escritos no HTML e não montados pelo JavaScript: eram a última coisa
            a aparecer e empurravam a página já depois de ela estar à vista.
+           O lugar do ícone e da nota de hoje já vem aqui, vazio: quando a nota
+           chega (app.js, notasDosAtalhos), o botão não muda de tamanho.
            A chave é a coordenada com 4 casas, a mesma do F.id() — o índice em
            PRAIAS não existe antes do fetch. -->
       <div class="vazio__sugestoes" id="atalhos">
-        <button class="atalho" type="button" data-id="41.1765,-8.6936">Matosinhos</button>
-        <button class="atalho" type="button" data-id="40.6361,-8.7489">Barra</button>
-        <button class="atalho" type="button" data-id="39.5971,-9.0749">Nazaré</button>
-        <button class="atalho" type="button" data-id="38.6793,-9.3361">Carcavelos</button>
-        <button class="atalho" type="button" data-id="37.1157,-8.5362">Rocha</button>
+        <button class="atalho" type="button" data-id="41.1765,-8.6936"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Matosinhos</span><span class="atalho__nota" aria-hidden="true"></span></button>
+        <button class="atalho" type="button" data-id="40.6361,-8.7489"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Barra</span><span class="atalho__nota" aria-hidden="true"></span></button>
+        <button class="atalho" type="button" data-id="39.5971,-9.0749"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Nazaré</span><span class="atalho__nota" aria-hidden="true"></span></button>
+        <button class="atalho" type="button" data-id="38.6793,-9.3361"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Carcavelos</span><span class="atalho__nota" aria-hidden="true"></span></button>
+        <button class="atalho" type="button" data-id="37.1157,-8.5362"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Rocha</span><span class="atalho__nota" aria-hidden="true"></span></button>
       </div>
     </section>
 

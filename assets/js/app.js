@@ -52,9 +52,10 @@
      ORDEM GEOGRÁFICA, de norte para sul — a latitude está ao lado para se ver
      que a ordem é essa e não outra.
 
-     São cinco e não mais: no computador têm de caber todas numa linha, e o
-     `nowrap` do CSS não deixa a lista quebrar. Quem acrescentar uma praia aqui
-     tem de confirmar que continua a caber — sobretudo com nomes compridos. */
+     São cinco e não mais. Desde que levam a nota de hoje (30 nov 2026) já não
+     cabem numa linha no computador: partem em três e dois (o tecto da caixa no
+     CSS), e no telemóvel em dois, dois e um. Quem acrescentar uma praia aqui
+     tem de ver como fica a quebra — sobretudo com nomes compridos. */
   var ATALHOS = [
     'Praia de Matosinhos',   /* 41,18 — Porto */
     'Praia da Barra',        /* 40,64 — Aveiro */
@@ -217,8 +218,14 @@
      interactivo — tinha aqui um <button> dentro de cada uma. Num combobox as
      opções não se percorrem com o Tab: o foco fica na caixa de escrita e é o
      aria-activedescendant que diz ao leitor de ecrã qual está marcada. */
-  function mostrarSugestoes(arr, titulo) {
+  /* `comNotas`: «Mais perto de ti» leva a nota de hoje de cada praia, como as
+     listas da app — é a pergunta do site respondida sem abrir as seis uma a
+     uma. A região sai dessa lista (ali à volta são todas da mesma) para a nota
+     caber ao lado. As sugestões da procura não levam nota: mudam a cada letra,
+     e cada letra seria um pedido à Open-Meteo. */
+  function mostrarSugestoes(arr, titulo, comNotas) {
     if (!arr.length) { esconderSugestoes(); return; }
+    lista.setAttribute('data-notas', comNotas ? '1' : '0');
     lista.innerHTML =
       (titulo ? '<li class="sugestao sugestao--titulo" role="presentation"><span class="sugestao__meta">' + esc(titulo) + '</span></li>' : '') +
       arr.map(function (p, i) {
@@ -227,8 +234,9 @@
           '<span class="sugestao__nome">' + esc(p.n) + '</span>' +
           (p.al ? '<span class="sugestao__alias">' + esc(p.al) + '</span>' : '') +
           (p.m ? '' : '<span class="sugestao__rio">rio</span>') +
-          '<span class="sugestao__meta">' + esc(p.c ? p.c + ' · ' + p.r : p.r) +
+          '<span class="sugestao__meta">' + esc(comNotas ? (p.c || p.r) : (p.c ? p.c + ' · ' + p.r : p.r)) +
             (p.d != null ? ' · ' + num(p.d) + ' km' : '') + '</span>' +
+          (comNotas ? notaNaSugestao(p) : '') +
           '</li>';
       }).join('');
     lista.hidden = false;
@@ -356,7 +364,8 @@
       }
       estado.textContent = '';
       caixa.value = '';
-      mostrarSugestoes(perto, 'Mais perto de ti');
+      mostrarSugestoes(perto, 'Mais perto de ti', true);
+      pedirNotas(perto, notasNaLista);
       caixa.focus();
     }, function (err) {
       b.removeAttribute('aria-busy');
@@ -584,9 +593,11 @@
       if (!mesma) parteAberta = null;
       praiaDesenhada = praia;
       estado.textContent = '';
-      /* Já sabemos a cor de hoje desta praia: a tira de favoritos aproveita-a
-         em vez de a voltar a pedir. */
-      if (veredictos[0]) coresFav[F.id(praia)] = veredictos[0].cor;
+      /* Já sabemos a nota de hoje desta praia: as listas aproveitam-na em vez
+         de a voltar a pedir. */
+      if (veredictos[0]) {
+        notasHoje[F.id(praia)] = { cor: veredictos[0].cor, nota: veredictos[0].nota, t: new Date().getTime() };
+      }
       desenhar();
       desenharReserva();
       /* Sem isto o foco ficava no <body> depois de escolher: quem anda de
@@ -1491,7 +1502,8 @@
     aoMudar: function () { }
   };
   if (!(window.Favoritos && window.Conta) && el('v-estrela')) el('v-estrela').hidden = true;
-  var coresFav = {};        /* id da praia -> cor de hoje, durante esta visita */
+  var notasHoje = {};       /* id da praia -> { cor, nota, t } de hoje, durante esta visita */
+  var notasPedidas = {};    /* id -> true enquanto o pedido não volta */
   var LEGENDA = { verde: 'hoje vai dar praia', amarelo: 'hoje assim-assim', vermelho: 'hoje não vale a pena' };
 
   /* Nome curto para o chip: «Praia de Matosinhos» não cabe seis vezes numa
@@ -1529,12 +1541,12 @@
     el('favoritos').hidden = !arr.length;
     if (!arr.length) return;
     el('favoritos-lista').innerHTML = arr.map(function (p) {
-      var k = F.id(p), cor = coresFav[k];
+      var k = F.id(p), x = notaDe(p), cor = x && x.cor;
       var aqui = praiaActual && F.id(praiaActual) === k;
       return '<li>' +
         '<button class="fav' + (cor ? ' fav--' + cor : '') + '" type="button" data-id="' + esc(k) + '"' +
         (aqui ? ' aria-current="true"' : '') +
-        ' aria-label="' + esc(p.n + (p.m ? '' : ', praia de rio') + (cor ? ', ' + LEGENDA[cor] : '')) + '">' +
+        ' aria-label="' + esc(p.n + (p.m ? '' : ', praia de rio') + (x ? ', ' + LEGENDA[cor] + ', nota ' + x.nota : '')) + '">' +
         /* A cor sozinha não chega (WCAG 1.4.1): cada veredicto tem a mesma
            FORMA que tem no cartão grande — sol, sol com nuvem, chuva. */
         '<span class="fav__ponto" aria-hidden="true">' + (cor ? ICONES[cor] : '') + '</span>' +
@@ -1543,6 +1555,7 @@
            sai ~6 pontos acima da de uma praia de mar com o mesmo tempo. Lado a
            lado numa tira, isso enganaria sem esta marca. */
         (p.m ? '' : '<span class="fav__rio" aria-hidden="true">rio</span>') +
+        '<span class="fav__nota" aria-hidden="true">' + (x ? x.nota : '') + '</span>' +
         '</button></li>';
     }).join('');
   }
@@ -1554,30 +1567,95 @@
     if (p) escolher(p);
   });
 
-  /* Todas as cores em falta num único par de pedidos, em vez de um par por
-     praia: a Open-Meteo aceita várias coordenadas de uma vez. */
-  function coresDosFavoritos() {
-    var arr = PRAIAS.length ? F.resolver(PRAIAS) : [];
-    var falta = arr.filter(function (p) { return !coresFav[F.id(p)]; });
+  /* AS NOTAS DE HOJE de várias praias de uma vez — as tuas praias, os atalhos e
+     «Mais perto de ti». A conta é a MESMA do cartão grande (avaliarDia: a média
+     da manhã e da tarde) e não a classificarDia do dia inteiro, que a tira usava
+     e que às vezes dava um ponto a menos: com a nota à vista, «31» no chip e
+     «32» no cartão aberto seria um defeito à vista de toda a gente. Todas as
+     que faltam num único par de pedidos: a Open-Meteo aceita várias coordenadas
+     de uma vez. Valem o mesmo que a cache dos pedidos (TTL). */
+  function notaDe(p) {
+    var x = p && notasHoje[F.id(p)];
+    return x && new Date().getTime() - x.t < TTL ? x : null;
+  }
+
+  function pedirNotas(arr, depois) {
+    var falta = arr.filter(function (p) { return p && !notaDe(p) && !notasPedidas[F.id(p)]; });
     if (!falta.length) return;
+    falta.forEach(function (p) { notasPedidas[F.id(p)] = true; });
     var mar = falta.filter(function (p) { return p.m; });
 
     Promise.all([
       buscar(urlTempo(falta, 1), true).catch(function () { return null; }),
       mar.length ? buscar(urlMar(mar, 1), true).catch(function () { return null; }) : Promise.resolve(null)
     ]).then(function (r) {
-      var tempo = comoArray(r[0]), marinho = comoArray(r[1]);
-      if (!tempo.length) return;
+      var tempo = comoArray(r[0]), marinho = comoArray(r[1]), agora = new Date().getTime();
       var porMar = {};
       mar.forEach(function (p, i) { porMar[F.id(p)] = marinho[i] || null; });
       falta.forEach(function (p, i) {
+        var k = F.id(p);
+        delete notasPedidas[k];
         if (!tempo[i]) return;
         try {
-          var d = M.agregar(M.consenso(tempo[i], MODELOS), porMar[F.id(p)], p);
-          if (d && d[0]) coresFav[F.id(p)] = M.classificarDia(d[0]).cor;
+          var cons = M.consenso(tempo[i], MODELOS);
+          var d = M.agregar(cons, porMar[k], p);
+          var a = d && d[0] ? M.avaliarDia(cons, porMar[k], p, d[0].dia) : null;
+          if (a && a.v) notasHoje[k] = { cor: a.v.cor, nota: a.v.nota, t: agora };
         } catch (e) { }
       });
-      desenharFavoritos();
+      if (depois) depois();
+    });
+  }
+
+  function notasDosFavoritos() {
+    pedirNotas(PRAIAS.length ? F.resolver(PRAIAS) : [], desenharFavoritos);
+  }
+
+  /* A nota numa linha de «Mais perto de ti». O número e o ícone são para os
+     olhos; o leitor de ecrã ouve a frase escondida, como nos chips. O lugar
+     fica guardado (CSS) antes de a nota chegar, para a linha não saltar. */
+  function notaNaSugestao(p) {
+    var x = notaDe(p);
+    if (!x) return '<span class="sugestao__nota"></span>';
+    return '<span class="sugestao__nota sugestao__nota--' + x.cor + '">' +
+      '<span class="sugestao__ponto" aria-hidden="true">' + ICONES[x.cor] + '</span>' +
+      '<span aria-hidden="true">' + x.nota + '</span>' +
+      '<span class="visually-hidden">, ' + LEGENDA[x.cor] + ', nota ' + x.nota + '</span></span>';
+  }
+
+  /* Quando as notas chegam, preenchem-se no sítio — redesenhar a lista toda
+     desmarcava a opção em que a pessoa está com as setas. E só se a lista ainda
+     for a do alfinete: entretanto pode ter começado a escrever. */
+  function notasNaLista() {
+    if (lista.hidden || lista.getAttribute('data-notas') !== '1') return;
+    [].forEach.call(lista.querySelectorAll('.sugestao[data-i]'), function (li) {
+      var slot = li.querySelector('.sugestao__nota');
+      if (slot) slot.outerHTML = notaNaSugestao(PRAIAS[+li.dataset.i]);
+    });
+  }
+
+  /* OS ATALHOS DO ECRÃ INICIAL com a nota de hoje: quem chega pela primeira vez
+     vê logo a resposta para cinco praias conhecidas. Só com o ecrã inicial à
+     vista — com uma praia aberta os atalhos estão escondidos, e o pedido não
+     servia a ninguém (e a tira dos favoritos tem de continuar a pintar-se com
+     UM par de pedidos). */
+  function notasDosAtalhos() {
+    var v = el('vazio');
+    if (!v || v.hidden) return;
+    var arr = [].map.call(doc.querySelectorAll('#atalhos .atalho'), function (b) { return porId(b.dataset.id); });
+    desenharAtalhos();
+    pedirNotas(arr, desenharAtalhos);
+  }
+
+  function desenharAtalhos() {
+    [].forEach.call(doc.querySelectorAll('#atalhos .atalho'), function (b) {
+      var p = porId(b.dataset.id), x = notaDe(p);
+      var ponto = b.querySelector('.atalho__ponto'), nota = b.querySelector('.atalho__nota');
+      if (!x || !ponto || !nota) return;
+      b.className = 'atalho atalho--' + x.cor;
+      ponto.innerHTML = ICONES[x.cor];
+      nota.textContent = x.nota;
+      b.setAttribute('aria-label', p.n + (p.m ? '' : ', praia de rio') + ', ' + LEGENDA[x.cor] + ', nota ' + x.nota);
     });
   }
 
@@ -1689,7 +1767,7 @@
     desenharConta();
     desenharEstrela();
     desenharFavoritos();
-    coresDosFavoritos();
+    notasDosFavoritos();
     estado.textContent = msg;
     var alvo = C.disponivel() ? el('conta-entrar').querySelector('summary') : el('procura');
     if (alvo) alvo.focus();
@@ -1851,7 +1929,7 @@
       }
       desenharEstrela();
       desenharFavoritos();
-      coresDosFavoritos();
+      notasDosFavoritos();
 
       if (r.deixados.length) {
         avisar('Tens mais de ' + F.limite + ' praias entre este aparelho e a tua conta. '
@@ -2152,7 +2230,7 @@
          a praia que se vai abrir. */
       regresso
         .then(function () { return sincronizar().catch(function () { }); })
-        .then(function () { coresDosFavoritos(); });
+        .then(function () { notasDosFavoritos(); });
 
       /* Um atalho carregado antes de a lista ter chegado fica à espera aqui, e
          ganha a quem for: foi um clique de agora, contra uma praia guardada da
@@ -2185,6 +2263,7 @@
         } catch (e) { }
       }
       if (p) escolher(p, true);
+      else notasDosAtalhos();
     })
     .catch(function () {
       estado.textContent = 'Não conseguimos carregar a lista de praias.';

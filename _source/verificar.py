@@ -3010,6 +3010,133 @@ try:
 finally:
     c.fechar()
 
+print('\n== 6k. a nota de hoje nas listas ==')
+# Os atalhos, «Mais perto de ti» e as tuas praias dizem a nota de hoje de cada
+# praia (30 nov 2026), e ela tem de ser a MESMA que o cartão dá quando se abre a
+# praia. A tira de favoritos usava a classificarDia do dia inteiro, e o cartão a
+# avaliarDia (a média da manhã e da tarde): às vezes um ponto de diferença, e
+# com o número à vista seria «31» no chip e «32» no cartão. Prova-se ABRINDO
+# cada praia, que é o que a pessoa faz, e com favoritas que NÃO estão abertas —
+# a nota delas vem do pedido da lista, não do cartão.
+_NOTA_CARTAO = r"(document.getElementById('v-dial').textContent.match(/\d+/)||[])[0]||''"
+_FAVS_6K = [  # espalhadas: rio, ilhas, norte e sul — onde as duas contas mais se afastam
+    ('40.3273,-7.6784', 'Praia Fluvial de Loriga'),
+    ('41.0263,-8.2323', 'Adernal da Retorta'),
+    ('37.6462,-7.6521', 'Azenhas do Guadiana'),
+    ('32.6795,-17.1053', 'Praia da Ponta do Sol'),
+    ('33.0246,-16.3796', 'Calheta'),
+    ('37.8167,-25.5484', 'Areal de Santa Bárbara'),
+    ('41.1765,-8.6936', 'Praia de Matosinhos'),
+    ('37.0752,-8.1323', 'Praia da Falésia'),
+]
+
+def _abrirEComparar(c, quem, nota, cor, onde):
+    """Abre a praia `quem` (a coordenada) e compara o cartão com a nota da lista."""
+    pronto = _esperar(c, "(function(){try{var p=JSON.parse(localStorage.getItem('pm:praia')||'null');"
+                         "return !!(p&&p.id===%s&&document.querySelectorAll('.dia').length>=6);}"
+                         "catch(e){return false;}})()" % json.dumps(quem), 30)
+    if not pronto:
+        semMedida('%s: o cartão de %s não chegou — a Open-Meteo?' % (onde, quem))
+        return None
+    n = c.js(_NOTA_CARTAO)
+    k = c.js("document.body.getAttribute('data-cor')")
+    if str(n) != str(nota) or k != cor:
+        erro('%s: a lista diz %s (%s) e o cartão de %s diz %s (%s)' % (onde, nota, cor, quem, n, k))
+        return False
+    return True
+
+c = novo(390, 844, True)
+try:
+    antes = len(falhas)
+    # (a) Os atalhos: ecrã inicial, sem praia nenhuma aberta.
+    at = _esperar(c, r"""(function(){
+      var b = [...document.querySelectorAll('#atalhos .atalho')];
+      var ok = b.length === 5 && b.every(function(x){
+        var n = x.querySelector('.atalho__nota');
+        return n && /^\d+$/.test(n.textContent) && /atalho--\w+/.test(x.className)
+               && x.querySelector('.atalho__ponto svg'); });
+      return ok ? JSON.stringify(b.map(function(x){ return { id: x.dataset.id,
+        nota: x.querySelector('.atalho__nota').textContent,
+        cor: (x.className.match(/atalho--(\w+)/)||[])[1],
+        lido: x.getAttribute('aria-label') || '' }; })) : ''; })()""", 25)
+    if not at:
+        viva, porque = _apiViva()
+        if viva: erro('os atalhos não ganharam a nota de hoje (nem o ícone) em 25 s')
+        else: semMedida('atalhos sem nota — a Open-Meteo não responde: %s' % porque)
+    else:
+        at = json.loads(at)
+        mal = [a for a in at if not (0 <= int(a['nota']) <= 100) or ('nota ' + a['nota']) not in a['lido']]
+        if mal: erro('atalhos com nota fora de 0–100 ou sem ela no que o leitor de ecrã lê: %s' % mal)
+        # E é a do cartão: abre-se o último (a Rocha) pelo próprio atalho.
+        c.js("document.querySelectorAll('#atalhos .atalho')[4].click()")
+        _abrirEComparar(c, at[4]['id'], at[4]['nota'], at[4]['cor'], 'atalho')
+
+    # (b) «Mais perto de ti», na Nazaré: as seis com nota, e a primeira é a do cartão.
+    c.cmd('Browser.grantPermissions', origin='http://127.0.0.1:%d' % PORTA, permissions=['geolocation'])
+    c.cmd('Emulation.setGeolocationOverride', latitude=39.6010, longitude=-9.0700, accuracy=20)
+    c.js("document.getElementById('perto').click()")
+    pe = _esperar(c, r"""(function(){
+      var s = [...document.querySelectorAll('#sugestoes .sugestao[data-i]')];
+      var ok = s.length === 6 && s.every(function(x){ var n = x.querySelector('.sugestao__nota');
+        return n && /\bnota \d+/.test(n.textContent) && n.querySelector('svg'); });
+      return ok ? JSON.stringify(s.map(function(x){ var n = x.querySelector('.sugestao__nota');
+        return { i: x.dataset.i, nota: (n.textContent.match(/nota (\d+)/)||[])[1],
+                 cor: (n.className.match(/sugestao__nota--(\w+)/)||[])[1] }; })) : ''; })()""", 25)
+    if not pe:
+        viva, porque = _apiViva()
+        if viva: erro('«Mais perto de ti» não ganhou a nota de hoje em 25 s')
+        else: semMedida('«Mais perto de ti» sem nota — a Open-Meteo não responde: %s' % porque)
+    else:
+        pe = json.loads(pe)
+        # A coordenada da escolhida lê-se do `pm:praia` quando o cartão dela chega
+        # — pelo NOME e diferente da anterior: o `pm:praia` ainda tem a Rocha.
+        prev = c.js("(JSON.parse(localStorage.getItem('pm:praia')||'{}').id)||''")
+        nome = c.js("document.querySelector('#sugestoes .sugestao[data-i] .sugestao__nome').textContent")
+        c.js("document.querySelector('#sugestoes .sugestao[data-i]').click()")
+        alvo = _esperar(c, "(function(){try{var p=JSON.parse(localStorage.getItem('pm:praia')||'null');"
+                           "return p&&p.id!==%s&&p.n===%s&&document.querySelectorAll('.dia').length>=6?p.id:'';}"
+                           "catch(e){return '';}})()" % (json.dumps(prev), json.dumps(nome)), 30)
+        if alvo: _abrirEComparar(c, alvo, pe[0]['nota'], pe[0]['cor'], '«Mais perto de ti»')
+        else: semMedida('«Mais perto de ti»: o cartão da primeira não chegou')
+
+    # (c) As tuas praias, com uma praia DE FORA aberta: a nota de cada chip vem do
+    #     pedido da lista. Abre-se cada uma e compara-se com o cartão.
+    favs = [{'id': i, 'n': n} for i, n in _FAVS_6K]
+    c.js("localStorage.setItem('pm:favoritos', %s);"
+         "localStorage.setItem('pm:praia', JSON.stringify({id:'39.5971,-9.0749', n:'Praia da Nazaré'}));"
+         "Object.keys(sessionStorage).forEach(function(k){ sessionStorage.removeItem(k); });"
+         % json.dumps(json.dumps(favs)))
+    c.abrir('http://127.0.0.1:%d/' % PORTA, espera=2.0)
+    ch = _esperar(c, r"""(function(){
+      var f = [...document.querySelectorAll('.fav')];
+      var ok = f.length === %d && f.every(function(x){ var n = x.querySelector('.fav__nota');
+        return n && /^\d+$/.test(n.textContent) && /fav--\w+/.test(x.className); });
+      return ok ? JSON.stringify(f.map(function(x){ return { id: x.dataset.id,
+        nota: x.querySelector('.fav__nota').textContent, cor: (x.className.match(/fav--(\w+)/)||[])[1],
+        lido: x.getAttribute('aria-label') || '' }; })) : ''; })()""" % len(favs), 30)
+    if not ch:
+        viva, porque = _apiViva()
+        if viva: erro('as tuas praias não ganharam a nota de hoje em 30 s')
+        else: semMedida('as tuas praias sem nota — a Open-Meteo não responde: %s' % porque)
+    else:
+        ch = json.loads(ch)
+        # Com uma praia aberta os atalhos estão escondidos, e não pedem nada:
+        # a tira dos favoritos tem de continuar a pintar-se com UM par de pedidos.
+        cheios = c.js("[...document.querySelectorAll('#atalhos .atalho__nota')].filter(function(n){return n.textContent;}).length")
+        if cheios: erro('com uma praia aberta, os atalhos (escondidos) foram buscar a nota: %s cheios' % cheios)
+        sem = [x for x in ch if ('nota ' + x['nota']) not in x['lido']]
+        if sem: erro('chips sem a nota no que o leitor de ecrã lê: %s' % [x['lido'] for x in sem])
+        iguais = 0
+        for x in ch:
+            c.js("document.querySelector('.fav[data-id=%s]').click()" % json.dumps(x['id']))
+            if _abrirEComparar(c, x['id'], x['nota'], x['cor'], 'chip'): iguais += 1
+        print('  as tuas praias  %s %d de %d chips com a nota e a cor do cartão'
+              % ('✓' if iguais == len(ch) else '✗', iguais, len(ch)))
+    if len(falhas) == antes:
+        print('  listas         ✓ atalhos, «Mais perto de ti» e as tuas praias dão a nota do cartão')
+finally:
+    c.fechar()
+
 print('\n== 6h. escolher duas praias seguidas ==')
 # QUEM CHEGA ATRASADO NÃO ESCREVE. Escolher a praia A e, antes de ela chegar,
 # escolher a B: a resposta de A chega por último e escrevia por cima — título
@@ -3024,8 +3151,11 @@ c = novo(1280, 900, False)
 try:
     antes = len(falhas)
     escolherPraia(c)
+    # O NOME do atalho, e não o texto do botão inteiro: desde 30 nov o botão
+    # leva também a nota de hoje («Barra24»), e «Barra24» não está em «Praia
+    # da Barra».
     nomes = json.loads(c.js("JSON.stringify([...document.querySelectorAll('.atalho')]"
-                            ".map(function(b){return b.textContent.trim();}))"))
+                            ".map(function(b){return (b.querySelector('.atalho__nome')||b).textContent.trim();}))"))
     if len(nomes) < 2:
         erro('só há %d atalhos — o teste precisa de dois' % len(nomes))
     else:

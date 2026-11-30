@@ -316,6 +316,18 @@ a { color: inherit; }
 .sugestao--titulo:hover { background: none; }
 .sugestao__nome { font-weight: 600; }
 .sugestao__meta { font-size: .84rem; color: var(--tinta-3); margin-left: auto; white-space: nowrap; }
+/* A nota de hoje em «Mais perto de ti». O lugar fica guardado antes de ela
+   chegar (min-width), para o resto da linha não saltar. */
+.sugestao__nota {
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: .3rem; flex: none;
+  align-self: center; min-width: 3.1rem;
+  font-weight: 800; font-size: 1.02rem; font-variant-numeric: tabular-nums; color: var(--tinta);
+}
+.sugestao__ponto {
+  width: 18px; height: 18px; flex: none; display: grid; place-items: center;
+  color: var(--fav-cor, var(--tinta-3));
+}
+.sugestao__ponto svg { width: 100%; height: 100%; }
 .sugestao__rio {
   font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
   color: var(--tinta-2); border: 1px solid currentColor; border-radius: 999px; padding: 0 .45em;
@@ -355,14 +367,18 @@ a { color: inherit; }
   color: var(--fav-cor, var(--tinta-3));
 }
 .fav__ponto svg { width: 100%; height: 100%; }
+/* A nota de hoje, a seguir ao nome. Duas casas guardadas, para o chip não
+   crescer quando ela chega. */
+.fav__nota, .atalho__nota { font-weight: 800; font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+.fav__nota:empty, .atalho__nota:empty { min-width: 2ch; }
 .favoritos__aviso { margin-top: .5rem; font-size: .88rem; color: var(--amarelo); font-weight: 600; }
 .fav__rio {
   font-size: .66rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
   color: var(--tinta-2); border: 1px solid currentColor; border-radius: 999px; padding: 0 .4em; flex: none;
 }
-.fav--verde    { --fav-cor: var(--verde-icone); }
-.fav--amarelo  { --fav-cor: var(--amarelo-icone); }
-.fav--vermelho { --fav-cor: var(--vermelho-icone); }
+.fav--verde,    .atalho--verde,    .sugestao__nota--verde    { --fav-cor: var(--verde-icone); }
+.fav--amarelo,  .atalho--amarelo,  .sugestao__nota--amarelo  { --fav-cor: var(--amarelo-icone); }
+.fav--vermelho, .atalho--vermelho, .sugestao__nota--vermelho { --fav-cor: var(--vermelho-icone); }
 
 /* ======================================================== RESULTADO ==== */
 .resultado { max-width: var(--largura); margin: 1.3rem auto 0; padding: 0 var(--gutter); }
@@ -610,12 +626,22 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 /* ============================================================= VAZIO ==== */
 .vazio { max-width: var(--largura); margin: 1.4rem auto 0; padding: 0 var(--gutter); }
 .vazio__texto { color: var(--tinta-2); font-size: 1rem; }
-.vazio__sugestoes { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
+/* Com a nota de hoje os cinco atalhos já não cabem numa linha no computador.
+   O tecto da largura faz a quebra ficar três e dois, em vez de quatro e um
+   sozinho; no telemóvel a caixa é mais estreita do que o tecto e nada muda. */
+.vazio__sugestoes { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; max-width: 34rem; }
 .atalho {
+  display: inline-flex; align-items: center; gap: .45rem; white-space: nowrap;
   border: 1px solid var(--borda); background: var(--carta); border-radius: 999px; color: var(--tinta);
-  padding: .55rem 1rem; min-height: 44px; cursor: pointer; font-size: .95rem; font-weight: 600;
+  padding: .5rem .9rem .5rem .6rem; min-height: 44px; cursor: pointer; font-size: .95rem; font-weight: 600;
   transition: border-color var(--t), background var(--t);
 }
+/* O mesmo desenho dos chips das tuas praias: o ícone do dia e a nota. */
+.atalho__ponto {
+  width: 22px; height: 22px; flex: none; display: grid; place-items: center;
+  color: var(--fav-cor, var(--tinta-3));
+}
+.atalho__ponto svg { width: 100%; height: 100%; }
 .atalho:hover { border-color: var(--marca); }
 
 /* ============================================================ RODAPÉ ==== */

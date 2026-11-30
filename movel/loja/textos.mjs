@@ -1,7 +1,7 @@
 // Os textos das duas lojas (App Store e Google Play), em pt-PT. Um sítio só, para as duas fichas dizerem o mesmo.
 const descricao = `Vale a pena ir à praia hoje? O Praiómetro junta o sol, o calor, o vento, a água e a chuva numa nota de 0 a 100 e numa palavra: Dia de praia, Assim-assim ou Hoje não.
 
-Para as 1309 praias de Portugal, de mar e de rio, do Minho ao Algarve, nos Açores e na Madeira.
+Para mais de 1300 praias de Portugal, de mar e de rio, do Minho ao Algarve, nos Açores e na Madeira.
 
 • A melhor praia perto de ti, e as tuas praias numa lista só.
 • Manhã e tarde: quando uma é melhor do que a outra, diz qual.

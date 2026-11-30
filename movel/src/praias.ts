@@ -1,4 +1,4 @@
-// As 1309 praias do site (data/praias.json), a mesma procura e a mesma chave dos favoritos.
+// As praias do site (data/praias.json, mais de 1300), a mesma procura e a mesma chave dos favoritos.
 export type Praia = {
   n: string;      // nome
   la: number;     // latitude

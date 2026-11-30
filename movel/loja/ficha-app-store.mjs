@@ -28,7 +28,7 @@ const FICHA = {
   descricao: TEXTOS.descricao,
 };
 
-const NOTAS = `Praiómetro tells people in Portugal whether it is worth going to the beach today. For each of the 1309 Portuguese beaches (sea and river) it turns the forecast (sky, air and water temperature, wind, waves, rain) into a score from 0 to 100 and one word: «Dia de praia» (beach day), «Assim-assim» (so-so) or «Hoje não» (not today). The app is in Portuguese.
+const NOTAS = `Praiómetro tells people in Portugal whether it is worth going to the beach today. For each of the more than 1300 Portuguese beaches (sea and river) it turns the forecast (sky, air and water temperature, wind, waves, rain) into a score from 0 to 100 and one word: «Dia de praia» (beach day), «Assim-assim» (so-so) or «Hoje não» (not today). The app is in Portuguese.
 
 There is no account and no sign-in: everything works right away. Free, no ads, no in-app purchases, no tracking.
 

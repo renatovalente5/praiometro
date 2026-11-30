@@ -5,7 +5,7 @@ Expo 58 (React Native 0.88) com expo-router. A marca é a A · Arco (`~/Websites
 ## O que partilha com o site, sem cópias
 
 - `../assets/js/modelo.js`: o modelo que dá a nota. A app carrega-o tal e qual (`src/modelo.ts`).
-- `../data/praias.json`: as 1309 praias. A procura (`src/praias.ts`) faz a mesma limpeza que o `app.js`.
+- `../data/praias.json`: as praias (mais de 1300). A procura (`src/praias.ts`) faz a mesma limpeza que o `app.js`.
 
 O Metro vê essas duas pastas (`metro.config.js`, `watchFolders`). Se o modelo mudar no site, a app muda na
 compilação seguinte, e os testes do site (`_source/testar-modelo.js`) cobrem os dois.

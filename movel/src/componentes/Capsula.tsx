@@ -10,10 +10,10 @@ import { IconeHoje, IconeLupa, IconeMapa } from './Icones';
 
 const DESENHO: Record<string, (p: { cor: string; tamanho?: number }) => ReactElement> = {
   index: IconeHoje,
-  regioes: IconeMapa,
+  mapa: IconeMapa,
   procurar: IconeLupa,
 };
-const NOME: Record<string, string> = { index: 'Hoje', regioes: 'Regiões', procurar: 'Procurar' };
+const NOME: Record<string, string> = { index: 'Hoje', mapa: 'Mapa', procurar: 'Procurar' };
 
 export function Capsula({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const t = useTema();

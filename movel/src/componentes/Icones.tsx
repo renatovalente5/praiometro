@@ -72,6 +72,8 @@ export const IconeLupa = ({ cor, tamanho = 24 }: P) => (
 export const IconeVoltar = ({ cor, tamanho = 22 }: P) => linha('M15 5l-7 7 7 7', cor, tamanho, 2.4);
 export const IconeSeta = ({ cor, tamanho = 18 }: P) => linha('M6 9l6 6 6-6', cor, tamanho, 2.4);
 export const IconeSeguir = ({ cor, tamanho = 18 }: P) => linha('M9 6l6 6-6 6', cor, tamanho, 2.4);
+// «Perto de mim»: a seta de navegação
+export const IconePerto = ({ cor, tamanho = 20 }: P) => linha('M3.5 11 20.5 3.5 13 20.5l-1.8-7.7z', cor, tamanho, 2.1);
 export const IconeAlfinete = ({ cor, tamanho = 22 }: P) => (
   <Svg width={tamanho} height={tamanho} viewBox="0 0 24 24" fill="none">
     <Path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11Z" stroke={cor} strokeWidth={2} strokeLinejoin="round" />

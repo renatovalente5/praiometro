@@ -4,7 +4,7 @@
     "slug": "praiometro",
     "owner": "renatovalente5",
     "scheme": "praiometro",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/imagens/icone.png",
     "userInterfaceStyle": "automatic",

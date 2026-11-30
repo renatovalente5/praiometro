@@ -7,7 +7,7 @@ export default function Separadores() {
   return (
     <Tabs tabBar={(p) => <Capsula {...p} />} screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: t.fundo } }}>
       <Tabs.Screen name="index" options={{ title: 'Hoje' }} />
-      <Tabs.Screen name="regioes" options={{ title: 'Regiões' }} />
+      <Tabs.Screen name="mapa" options={{ title: 'Mapa' }} />
       <Tabs.Screen name="procurar" options={{ title: 'Procurar' }} />
     </Tabs>
   );

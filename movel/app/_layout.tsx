@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useTema } from '../src/marca';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -19,10 +20,11 @@ export default function Raiz() {
     if (prontas) SplashScreen.hideAsync().catch(() => {});
   }, [prontas]);
   if (!prontas) return null;
+  // Os gestos do mapa (gesture-handler) precisam da raiz deles à volta da app inteira.
   return (
-    <>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: t.fundo }}>
       <StatusBar style={t.escuro ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.fundo } }} />
-    </>
+    </GestureHandlerRootView>
   );
 }

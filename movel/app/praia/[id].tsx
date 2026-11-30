@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Dias } from '../../src/componentes/Dias';
-import { IconeBandeira, IconeEstrela, IconeTriangulo, IconeVoltar } from '../../src/componentes/Icones';
+import { IconeAlfinete, IconeBandeira, IconeEstrela, IconeTriangulo, IconeVoltar } from '../../src/componentes/Icones';
 import { MareCurva } from '../../src/componentes/MareCurva';
 import { Mostrador } from '../../src/componentes/Mostrador';
 import { Partes } from '../../src/componentes/Partes';
@@ -15,6 +15,13 @@ import { RAIO, useTema } from '../../src/marca';
 import { Previsao, previsaoDe } from '../../src/previsao';
 import { praiaPorId } from '../../src/praias';
 import { hora, mareDoDia, nomeDiaLongo, palavraDoDia } from '../../src/textos';
+
+// O mapa do telemóvel com o caminho até à praia: o da Apple no iPhone, o que a pessoa usar no Android.
+function caminhoPara(la: number, lo: number, nome: string): string {
+  if (Platform.OS === 'ios') return 'https://maps.apple.com/?daddr=' + la + ',' + lo + '&q=' + encodeURIComponent(nome);
+  if (Platform.OS === 'android') return 'geo:0,0?q=' + la + ',' + lo + '(' + encodeURIComponent(nome) + ')';
+  return 'https://www.google.com/maps/dir/?api=1&destination=' + la + ',' + lo;
+}
 
 export default function EcraPraia() {
   const t = useTema();
@@ -65,6 +72,12 @@ export default function EcraPraia() {
 
       <T peso="extrabold" tamanho={30} altura={36} style={{ marginTop: 14 }}>{praia.n}</T>
       <T tamanho={15} cor={t.tinta2}>{sitio}</T>
+      {/* Para lá chegar, o mapa do próprio telemóvel (o da app não tem ruas). Nada sai daqui sem o toque. */}
+      <Pressable onPress={() => Linking.openURL(caminhoPara(praia.la, praia.lo, praia.n)).catch(() => {})} accessibilityRole="link"
+        style={({ pressed }) => [s.chegar, { backgroundColor: t.carta }, pressed && { opacity: 0.7 }]}>
+        <IconeAlfinete cor={t.marca} tamanho={18} />
+        <T peso="semibold" tamanho={15} cor={t.marca}>Como lá chegar</T>
+      </Pressable>
 
       {!prev && !erro && <ActivityIndicator style={{ marginTop: 60 }} color={t.tinta3} />}
       {erro && (
@@ -142,6 +155,7 @@ export default function EcraPraia() {
 }
 
 const s = StyleSheet.create({
+  chegar: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: 12, height: 40, paddingHorizontal: 14, borderRadius: 20 },
   centro: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   barra: { flexDirection: 'row', justifyContent: 'space-between' },
   circulo: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },

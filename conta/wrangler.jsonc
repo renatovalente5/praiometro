@@ -7,6 +7,12 @@
   "compatibility_date": "2026-09-30",
   "workers_dev": true,
   "preview_urls": false,
+  // O regresso do Google à APP passa por praiometro.pt: o Google mostra a quem entra o endereço de volta
+  // («Continuar para …»), e o do Worker (*.workers.dev) leva o nome da conta da Cloudflare. A route mais
+  // precisa ganha à do site (praiometro.pt/*), e só apanha este caminho.
+  "routes": [
+    { "pattern": "praiometro.pt/entrar/app", "zone_name": "praiometro.pt" }
+  ],
   "vars": {
     // Públicos por natureza: são os identificadores que o site manda ao Google
     // e à Apple. O Worker não precisa de segredo nenhum (ver src/index.js).

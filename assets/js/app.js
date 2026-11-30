@@ -2084,6 +2084,21 @@
   var MAPA_MEIA = 0.26;
   var MAPA_W = 640, MAPA_H = 420;
 
+  /* O concelho DA PRAIA, no mapa.json. Há dois com o mesmo nome (Lagoa, no
+     Algarve e nos Açores): fica o que tem a praia dentro da caixa, ou o mais
+     perto dela — há praias num ilhéu ou na areia, um nada fora da caixa. */
+  function concelhoDaPraia(praia) {
+    var melhor = null, dist = Infinity;
+    MAPA.concelhos.forEach(function (c) {
+      if (c.n !== praia.c) return;
+      var b = c.b;
+      var dx = Math.max(b[0] - praia.lo, 0, praia.lo - b[2]);
+      var dy = Math.max(b[1] - praia.la, 0, praia.la - b[3]);
+      if (dx * dx + dy * dy < dist) { dist = dx * dx + dy * dy; melhor = c; }
+    });
+    return melhor;
+  }
+
   function desenharMapa(praia) {
     var caixa = el('mapa'), tela = el('mapa-tela');
     if (!caixa || !tela || !MAPA) return;
@@ -2097,6 +2112,7 @@
     var py = function (la) { return (1 - (la - y0) / (y1 - y0)) * MAPA_H; };
 
     var formas = [], rotulos = [];
+    var dela = concelhoDaPraia(praia);
     MAPA.concelhos.forEach(function (c) {
       var b = c.b;
       if (b[2] < x0 || b[0] > x1 || b[3] < y0 || b[1] > y1) return;   /* fora da vista */
@@ -2111,7 +2127,10 @@
          que entra pela borda deve escrever o nome DENTRO da tela, não fora. */
       var cx = px(Math.min(x1, Math.max(x0, (Math.max(b[0], x0) + Math.min(b[2], x1)) / 2)));
       var cy = py(Math.min(y1, Math.max(y0, (Math.max(b[1], y0) + Math.min(b[3], y1)) / 2)));
-      if (cy < 20 || cy > MAPA_H - 14) return;
+      /* Colado ao topo ou ao fundo, o nome fica só com o contorno — menos o da
+         praia, que vai para o lado do ponto (mais abaixo). */
+      var colado = cy < 20 || cy > MAPA_H - 14;
+      if (colado && c !== dela) return;
       /* Meia largura do nome, estimada. Sem isto a verificação olhava só para
          o CENTRO do texto, e «Oliveira de Azeméis» — 19 letras — saía pela
          borda com o centro ainda dentro da tela. */
@@ -2122,26 +2141,44 @@
         cx = Math.min(MAPA_W - 4 - meia, Math.max(4 + meia, cx));
         if (cx - meia < 4) return;      /* nome maior do que a tela: desiste */
       }
-      rotulos.push({ n: c.n, x: cx, y: cy, meia: meia });
+      rotulos.push({ n: c.n, x: cx, y: cy, meia: meia, dela: c === dela, colado: colado });
     });
 
     /* Nomes a mais numa tela pequena é ruído. Fica-se pelos que não se tocam,
-       e os primeiros são os concelhos maiores — o ficheiro já vem por tamanho. */
-    var postos = [];
-    rotulos.forEach(function (r) {
-      if (postos.length >= 6) return;
-      for (var i = 0; i < postos.length; i++) {
-        /* Sobreposição a sério: compara as larguras dos dois nomes, e não uma
-           distância fixa que trata «Ovar» como se fosse «Vila Nova de Gaia». */
-        if (Math.abs(postos[i].x - r.x) < postos[i].meia + r.meia + 12
-            && Math.abs(postos[i].y - r.y) < 30) return;
-      }
-      postos.push(r);
-    });
-
+       seis no máximo. O PRIMEIRO é o concelho da praia: por tamanho (o ficheiro
+       já vem assim), um concelho pequeno ficava sem nome e o nome mais perto do
+       ponto era o do vizinho — na Praia da Nazaré lia-se «ALCOBAÇA». Depois, os
+       maiores. */
     var pontoX = px(lon), pontoY = py(lat);
+    /* O ponto da praia ocupa o seu lugar como se fosse um nome (o halo tem 18 de
+       raio): nenhum nome se escreve por cima dele. */
+    var ponto = { x: pontoX, y: pontoY + 5, meia: 18 };
+    /* Sobreposição a sério: compara as larguras dos dois nomes, e não uma
+       distância fixa que trata «Ovar» como se fosse «Vila Nova de Gaia». */
+    var toca = function (a, r) {
+      return Math.abs(a.x - r.x) < a.meia + r.meia + 12 && Math.abs(a.y - r.y) < 30;
+    };
+    var postos = [ponto];
+    rotulos.filter(function (r) { return r.dela; })
+      .concat(rotulos.filter(function (r) { return !r.dela; }))
+      .forEach(function (r) {
+        if (postos.length > 6) return;
+        /* O nome da praia por cima do ponto (é o mais comum num concelho
+           pequeno: o centro da caixa cai perto da praia) vai para o lado do
+           ponto onde estava, que é o da terra; e para o outro se não couber. */
+        if (r.dela && (r.colado || toca(ponto, r))) {
+          var lado = r.x < pontoX ? -1 : 1;
+          var x = pontoX + lado * (r.meia + 31);
+          if (x - r.meia < 4 || x + r.meia > MAPA_W - 4) x = pontoX - lado * (r.meia + 31);
+          r = { n: r.n, x: x, y: pontoY + 5, meia: r.meia };
+        }
+        for (var i = 0; i < postos.length; i++) if (toca(postos[i], r)) return;
+        postos.push(r);
+      });
+    postos.shift();
+
     var svg = '<svg viewBox="0 0 ' + MAPA_W + ' ' + MAPA_H + '" role="img" aria-label="'
-      + esc('Mapa: ' + praia.n + ' fica no litoral, com os concelhos à volta assinalados.') + '">'
+      + esc('Mapa: ' + praia.n + (praia.c ? ' (concelho: ' + praia.c + ')' : '') + ', com os concelhos à volta assinalados.') + '">'
       + '<rect class="m-mar" width="' + MAPA_W + '" height="' + MAPA_H + '"/>'
       + formas.join('')
       + postos.map(function (r) {

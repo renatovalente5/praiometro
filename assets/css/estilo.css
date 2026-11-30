@@ -119,9 +119,13 @@ a { color: inherit; }
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
 }
 /* Tinta sobre carta inverte-se sozinho com o tema e passa nos dois. */
+/* .5em em cima e em baixo, e não .7em: no telemóvel o subtítulo começa nos
+   50 px, e com .7em a caixa ia até aos 46 e o contorno do foco (3 px a 3 px
+   de distância) até aos 52 — passava por cima da linha do subtítulo. Assim a
+   caixa acaba nos 40 e o contorno nos 46. A bateria (6c-ter) mede isto. */
 .salta {
   position: absolute; left: -999px; top: 0; z-index: 90;
-  background: var(--tinta); color: var(--carta); padding: .7em 1.1em; text-decoration: none;
+  background: var(--tinta); color: var(--carta); padding: .5em 1.1em; text-decoration: none;
   border-radius: 0 0 var(--raio) 0; font-weight: 600;
 }
 .salta:focus { left: 0; }

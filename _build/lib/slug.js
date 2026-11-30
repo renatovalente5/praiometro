@@ -38,9 +38,11 @@ function id(p) {
    mais 70 KB em cada visita): tira o slug do nome e, quando esse slug se
    repete no ficheiro, junta-lhe o concelho. É a `enderecar()` do app.js, e
    esta é a cópia com que o cadeado e o testar-slugs.js lhe fazem a conta.
-   Onde o cálculo não chega ao que o cadeado diz — uma praia renomeada que
-   guarda o endereço antigo, duas com o mesmo nome no mesmo concelho — o
-   data/praias.json leva o campo `s`, e o browser usa esse. */
+   Onde o cálculo não chega ao que o cadeado diz — duas com o mesmo nome no
+   mesmo concelho, uma antiga cujo nome passou a repetir-se — o
+   data/praias.json leva o campo `s`, e o browser usa esse. (Uma renomeada já
+   não guarda o endereço antigo: ganha o do nome novo, e o antigo reencaminha —
+   ver o gerar-slugs.js.) */
 function derivados(praias) {
   const conta = new Map();
   for (const p of praias) {

@@ -2178,7 +2178,9 @@
       if (!p) {
         try {
           var g = JSON.parse(localStorage.getItem('pm:praia') || '{}');
+          /* E a que se juntou a outra (o campo `j`) volta como a que fica. */
           p = (g.id && PRAIAS.find(function (x) { return F.id(x) === g.id; }))
+              || (g.id && PRAIAS.find(function (x) { return x.j && x.j.indexOf(g.id) >= 0; }))
               || (g.n && PRAIAS.find(function (x) { return x.n === g.n; })) || null;
         } catch (e) { }
       }

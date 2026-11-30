@@ -166,7 +166,14 @@
     resolver: function (praias) {
       var porId = {};
       praias.forEach(function (p) { porId[id(p)] = p; });
-      var vivos = [], resolvidas = [];
+      /* E AS QUE SE JUNTARAM A OUTRA (o campo `j`, desde 30 nov 2026): a ponta
+         naturista do Zavial, o bar de praia de Santo António. O favorito de
+         quem tinha a que saiu passa para a que fica, em vez de cair fora em
+         silêncio. Nunca por cima de uma praia que exista com essa chave. */
+      praias.forEach(function (p) {
+        (p.j || []).forEach(function (k) { if (!porId[k]) porId[k] = p; });
+      });
+      var vivos = [], resolvidas = [], ja = {}, mudou = false;
       itens.forEach(function (f) {
         var p = porId[f.id];
         if (!p) {
@@ -187,11 +194,17 @@
           }
         }
         if (!p) return;                       /* desapareceu: cai fora em silêncio */
-        if (id(p) !== f.id) f.id = id(p);     /* recolocada: actualiza a chave */
+        /* A que fica e a que se lhe juntou eram duas estrelas: agora são a
+           mesma praia, e uma basta. */
+        if (ja[id(p)]) return;
+        ja[id(p)] = 1;
+        if (id(p) !== f.id) {                 /* recolocada, ou junta: actualiza a chave */
+          f.id = id(p); f.n = p.n; mudou = true;
+        }
         vivos.push(f);
         resolvidas.push(p);
       });
-      if (vivos.length !== itens.length) { itens = vivos; gravar(); }
+      if (vivos.length !== itens.length || mudou) { itens = vivos; gravar(); }
       return resolvidas;
     },
 

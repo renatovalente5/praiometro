@@ -629,12 +629,6 @@
   "co": "Vila do Bispo",
   "di": "Faro"
  },
- "37.0440,-8.8666": {
-  "slug": "praia-do-zavial-naturista",
-  "n": "Praia do Zavial Naturista",
-  "co": "Vila do Bispo",
-  "di": "Faro"
- },
  "37.0440,-8.8851": {
   "slug": "praia-joao-vaz",
   "n": "Praia João Vaz",
@@ -657,7 +651,10 @@
   "slug": "praia-do-zavial",
   "n": "Praia do Zavial",
   "co": "Vila do Bispo",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "praia-do-zavial-naturista"
+  ]
  },
  "37.0466,-8.8793": {
   "slug": "praia-da-ingrina",
@@ -743,12 +740,6 @@
   "co": "Tavira",
   "di": "Faro"
  },
- "37.0648,-8.7929": {
-  "slug": "praia-de-cabanas-velhas-naturista",
-  "n": "Praia de Cabanas Velhas (Naturista)",
-  "co": "Vila do Bispo",
-  "di": "Faro"
- },
  "37.0650,-8.8216": {
   "slug": "praia-da-salema",
   "n": "Praia da Salema",
@@ -765,7 +756,10 @@
   "slug": "praia-de-almadena",
   "n": "Praia de Almádena",
   "co": "Vila do Bispo",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "praia-de-cabanas-velhas-naturista"
+  ]
  },
  "37.0664,-8.8089": {
   "slug": "praia-da-boca-do-rio",
@@ -849,7 +843,10 @@
   "slug": "praia-do-barril-oeste",
   "n": "Praia do Barril",
   "co": "Tavira",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "praia-naturista-do-barril"
+  ]
  },
  "37.0739,-8.2838": {
   "slug": "praia-dos-piratas",
@@ -935,12 +932,6 @@
   "co": "Albufeira",
   "di": "Faro"
  },
- "37.0796,-7.6747": {
-  "slug": "praia-naturista-do-barril",
-  "n": "Praia Naturista do Barril",
-  "co": "Tavira",
-  "di": "Faro"
- },
  "37.0797,-8.2643": {
   "slug": "praia-do-risco",
   "n": "Praia do Risco",
@@ -999,7 +990,10 @@
   "slug": "praia-dos-pinheiros",
   "n": "Praia dos Pinheiros",
   "co": "Lagos",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "pinheiro-beach"
+  ]
  },
  "37.0848,-8.6899": {
   "slug": "praia-do-porto-de-mos",
@@ -1113,12 +1107,6 @@
   "slug": "praia-maria-luisa",
   "n": "Praia Maria Luísa",
   "co": "Albufeira",
-  "di": "Faro"
- },
- "37.0889,-8.6686": {
-  "slug": "pinheiro-beach",
-  "n": "Pinheiro Beach",
-  "co": "Lagos",
   "di": "Faro"
  },
  "37.0892,-8.4151": {
@@ -1355,17 +1343,14 @@
   "co": "Lagoa",
   "di": "Faro"
  },
- "37.1028,-8.5077": {
-  "slug": "praia-afurada-naturista",
-  "n": "Praia Afurada Naturista",
-  "co": "Lagoa",
-  "di": "Faro"
- },
  "37.1034,-8.5092": {
   "slug": "praia-da-afurada",
   "n": "Praia da Afurada",
   "co": "Lagoa",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "praia-afurada-naturista"
+  ]
  },
  "37.1050,-8.5140": {
   "slug": "praia-dos-caneiros",
@@ -1469,12 +1454,6 @@
   "co": "Tavira",
   "di": "Faro"
  },
- "37.1186,-8.6414": {
-  "slug": "nudisme-naturist-fkk-strand",
-  "n": "Nudisme -Naturist-FKK strand",
-  "co": "Lagos",
-  "di": "Faro"
- },
  "37.1189,-8.9307": {
   "slug": "praia-da-barriga",
   "n": "Praia da Barriga",
@@ -1497,7 +1476,10 @@
   "slug": "meia-praia",
   "n": "Meia Praia",
   "co": "Lagos",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "nudisme-naturist-fkk-strand"
+  ]
  },
  "37.1197,-8.5819": {
   "slug": "praia-dos-tres-irmaos",
@@ -1542,10 +1524,13 @@
   "di": "Faro"
  },
  "37.1268,-8.9251": {
-  "slug": "praia-cordama-naturista",
-  "n": "Praia Cordama Naturista",
+  "slug": "praia-dos-mouranitos",
+  "n": "Praia dos Mouranitos",
   "co": "Vila do Bispo",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "praia-cordama-naturista"
+  ]
  },
  "37.1323,-7.5914": {
   "slug": "praia-de-cabanas",
@@ -1623,18 +1608,15 @@
   "slug": "praia-de-santo-antonio",
   "n": "Praia de Santo António",
   "co": "Vila Real de Santo António",
-  "di": "Faro"
+  "di": "Faro",
+  "antigos": [
+   "caramelo-beach"
+  ]
  },
  "37.1724,-7.4859": {
   "slug": "praia-verdelago",
   "n": "Praia Verdelago",
   "co": "Castro Marim",
-  "di": "Faro"
- },
- "37.1736,-7.4224": {
-  "slug": "caramelo-beach",
-  "n": "Caramelo Beach",
-  "co": "Vila Real de Santo António",
   "di": "Faro"
  },
  "37.1739,-7.4789": {
@@ -2237,17 +2219,14 @@
   "co": "Ribeira Grande",
   "di": "Ilha de São Miguel (Açores)"
  },
- "37.8147,-25.5509": {
-  "slug": "santa-barbara-eco-beach-resort",
-  "n": "Santa Bárbara Eco-Beach Resort",
-  "co": "Ribeira Grande",
-  "di": "Ilha de São Miguel (Açores)"
- },
  "37.8167,-25.5484": {
   "slug": "areal-de-santa-barbara",
-  "n": "Areal de Santa Barbara",
+  "n": "Areal de Santa Bárbara",
   "co": "Ribeira Grande",
-  "di": "Ilha de São Miguel (Açores)"
+  "di": "Ilha de São Miguel (Açores)",
+  "antigos": [
+   "santa-barbara-eco-beach-resort"
+  ]
  },
  "37.8189,-8.7931": {
   "slug": "praia-do-queimado",
@@ -5963,12 +5942,6 @@
   "co": "Mira",
   "di": "Coimbra"
  },
- "40.5173,-8.7826": {
-  "slug": "praia-duna-alta-naturista",
-  "n": "Praia Duna Alta Naturista",
-  "co": "Mira",
-  "di": "Coimbra"
- },
  "40.5187,-7.3314": {
   "slug": "albufeira-do-caldeirao",
   "n": "Albufeira do Caldeirão",
@@ -5985,7 +5958,10 @@
   "slug": "praia-do-areao",
   "n": "Praia do Areão",
   "co": "Vagos",
-  "di": "Aveiro"
+  "di": "Aveiro",
+  "antigos": [
+   "praia-duna-alta-naturista"
+  ]
  },
  "40.5432,-8.0683": {
   "slug": "praia-fluvial-de-nandufe",
@@ -6048,22 +6024,19 @@
   "di": "Guarda"
  },
  "40.5932,-8.7580": {
-  "slug": "praia-naturistas-da-costa-nova-em-aveiro",
-  "n": "Praia Naturistas da Costa Nova em Aveiro",
+  "slug": "praia-da-costinha",
+  "n": "Praia da Costinha",
   "co": "Ílhavo",
-  "di": "Aveiro"
+  "di": "Aveiro",
+  "antigos": [
+   "praia-naturistas-da-costa-nova-em-aveiro"
+  ]
  },
  "40.5965,-8.2365": {
   "slug": "praia-fluvial-de-sao-joao-do-monte",
   "n": "Praia Fluvial de São João do Monte",
   "co": "Tondela",
   "di": "Viseu"
- },
- "40.6070,-8.7484": {
-  "slug": "kitesurf-und-wingsurfspot-costa-nova-sud",
-  "n": "Kitesurf und Wingsurfspot Costa Nova (Süd)",
-  "co": "Ílhavo",
-  "di": "Aveiro"
  },
  "40.6083,-7.2998": {
   "slug": "praia-fluvial-vale-do-mondego",
@@ -6081,7 +6054,10 @@
   "slug": "praia-da-costa-nova",
   "n": "Praia da Costa Nova",
   "co": "Ílhavo",
-  "di": "Aveiro"
+  "di": "Aveiro",
+  "antigos": [
+   "kitesurf-und-wingsurfspot-costa-nova-sud"
+  ]
  },
  "40.6287,-8.1944": {
   "slug": "praia-fluvial-de-alcofra",
@@ -6155,17 +6131,14 @@
   "co": "Murtosa",
   "di": "Aveiro"
  },
- "40.7450,-8.6781": {
-  "slug": "spot-mama-prada",
-  "n": "Spot Mama Prada",
-  "co": "Murtosa",
-  "di": "Aveiro"
- },
  "40.7538,-8.7015": {
   "slug": "monte-branco",
   "n": "Monte Branco",
   "co": "Murtosa",
-  "di": "Aveiro"
+  "di": "Aveiro",
+  "antigos": [
+   "spot-mama-prada"
+  ]
  },
  "40.7584,-8.0584": {
   "slug": "praia-fluvial-sao-pedro-do-sul",
@@ -7254,10 +7227,13 @@
   "di": "Braga"
  },
  "41.4331,-8.7837": {
-  "slug": "praia-rio-alto-naturista",
-  "n": "Praia Rio Alto Naturista",
+  "slug": "praia-de-paimo",
+  "n": "Praia de Paimó",
   "co": "Póvoa de Varzim",
-  "di": "Porto"
+  "di": "Porto",
+  "antigos": [
+   "praia-rio-alto-naturista"
+  ]
  },
  "41.4389,-8.7809": {
   "slug": "praia-da-barranha",
@@ -7578,10 +7554,13 @@
   "di": "Bragança"
  },
  "41.6616,-8.8243": {
-  "slug": "praia-rodanho-zona-de-naturista-tolerado",
-  "n": "Praia Rodanho - zona de Naturista tolerado",
+  "slug": "praia-do-rodanho",
+  "n": "Praia do Rodanho",
   "co": "Viana do Castelo",
-  "di": "Viana do Castelo"
+  "di": "Viana do Castelo",
+  "antigos": [
+   "praia-rodanho-zona-de-naturista-tolerado"
+  ]
  },
  "41.6619,-8.8251": {
   "slug": "praia-do-cabedelo-viana-do-castelo",

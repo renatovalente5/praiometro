@@ -160,6 +160,48 @@ console.log('\n== 6. os concelhos ==');
   else ok(`as ${praias.length} têm concelho e distrito (CAOP, Direcção-Geral do Território)`);
 }
 
+/* ------------------------------------------------------------------- 7 */
+/* OS ENDEREÇOS ANTIGOS (desde 30 nov 2026): o de uma praia que mudou de nome,
+   ou que se juntou a outra, fica no `antigos` da praia de hoje, e o
+   _build/gerar.js escreve-o no _site/_redirects. Para isso continuar a ser
+   verdade: um antigo nunca é o endereço de uma praia (taparia a página dela —
+   as regras do _redirects ganham a qualquer ficheiro), nunca é de duas
+   praias, nunca é uma pasta do site, e tem forma de endereço.
+   E o campo `j` (as que se juntaram a esta, pela coordenada): é por ele que o
+   favorito de quem tinha a que saiu passa para a que fica. Uma coordenada
+   que esteja num `j` E na lista era a mesma praia duas vezes. */
+console.log('\n== 7. os endereços antigos, e as praias que se juntaram ==');
+{
+  const vivos = new Set(Object.values(cadeado).map(v => v.slug));
+  const vistos = new Map();
+  let n = 0;
+  const f0 = falhas;
+  for (const [id, v] of Object.entries(cadeado)) {
+    for (const a of v.antigos || []) {
+      n++;
+      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(a)) erro(`antigo com forma inválida: ${a} (${v.n})`);
+      if (vivos.has(a)) erro(`/${a}/ é antigo de «${v.n}» e endereço de uma praia — taparia a página dela`);
+      if (S.RESERVADOS.has(a)) erro(`/${a}/ é antigo de «${v.n}» e nome de uma pasta do site`);
+      if (vistos.has(a)) erro(`/${a}/ é antigo de duas praias: ${vistos.get(a)} e ${id}`);
+      vistos.set(a, id);
+    }
+  }
+  if (falhas === f0) ok(`${n} endereços antigos, cada um de uma praia só, nenhum por cima de uma página`);
+
+  const ids = new Set(praias.map(S.id));
+  const juntas = new Map();
+  const f1 = falhas;
+  for (const p of praias) {
+    for (const j of p.j || []) {
+      if (!/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(j)) erro(`«${p.n}» tem no j uma coordenada estranha: ${j}`);
+      if (ids.has(j)) erro(`${j} está no j de «${p.n}» e ainda é uma praia da lista`);
+      if (juntas.has(j)) erro(`${j} juntou-se a duas praias: «${juntas.get(j)}» e «${p.n}»`);
+      juntas.set(j, p.n);
+    }
+  }
+  if (falhas === f1) ok(`${juntas.size} praias juntas a outra, cada uma a uma só, e nenhuma ainda na lista`);
+}
+
 console.log('\n' + '='.repeat(54));
 console.log('FALHAS: ' + falhas);
 console.log('='.repeat(54));

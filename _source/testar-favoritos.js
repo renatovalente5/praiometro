@@ -96,6 +96,36 @@ var r2 = F.resolver(comAPropria);
 ok(r2.length === 1 && Math.abs(r2[0].la - 37.317) < 0.01,
    'nome ambíguo mas uma delas a metros: escolhe essa');
 
+console.log('\n== a praia que se juntou a outra leva o favorito com ela ==');
+/* Desde 30 nov 2026 uma praia que é pedaço de outra (a ponta naturista do
+   Zavial) sai da lista, e a que fica guarda-lhe a chave no campo `j`. Sem
+   isto, quem a tinha na estrela perdia-a em silêncio na visita seguinte. */
+localStorage.clear(); F = recarregar();
+var zavial = praia('Praia do Zavial', 37.0464, -8.87049);
+var naturista = praia('Praia do Zavial Naturista', 37.04396, -8.86655);
+F.alternar(naturista);
+zavial.j = [F.id(naturista)];
+var r3 = F.resolver([zavial, praia('Outra', 40, -8)]);
+ok(r3.length === 1 && r3[0] === zavial, 'a estrela da que saiu aparece na que fica');
+var l0 = F.lista()[0] || {};
+ok(l0.id === F.id(zavial) && l0.n === 'Praia do Zavial',
+   'e a chave e o nome guardados passam a ser os dela');
+ok((JSON.parse(localStorage.getItem(CHAVE) || '[]')[0] || {}).id === F.id(zavial),
+   'e ficam gravados, não só na memória');
+
+localStorage.clear(); F = recarregar();
+F.alternar(praia('Praia do Zavial', 37.0464, -8.87049));
+F.alternar(naturista);
+ok(F.resolver([zavial]).length === 1 && F.lista().length === 1,
+   'quem tinha as duas fica com uma — eram a mesma praia');
+
+localStorage.clear(); F = recarregar();
+F.alternar(naturista);
+var mesmaChave = praia('Praia que lá está', 37.04396, -8.86655);
+var r4 = F.resolver([zavial, mesmaChave]);
+ok(r4.length === 1 && r4[0] === mesmaChave,
+   'o j nunca passa por cima de uma praia que exista com aquela chave');
+
 console.log('\n== juntar as duas listas ao entrar na conta ==');
 localStorage.clear(); F = recarregar();
 var junta = F.fundir([

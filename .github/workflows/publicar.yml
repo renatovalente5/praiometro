@@ -225,6 +225,22 @@ jobs:
             [ "$c" = "404" ] || { echo "::error::$u devolveu $c e devia dar 404"; exit 1; }
           done
 
+      # Um endereço que já foi de uma praia nunca deixa de abrir: o de uma praia
+      # que mudou de nome, ou que se juntou a outra, dá 301 para o de hoje — o
+      # _site/_redirects que o _build/gerar.js escreve a partir do cadeado —, e
+      # esse abre. Com e sem a barra do fim. (Os três são de 30 nov 2026: um
+      # renomeado e um junto a outra. Para ONDE vão confere-o a bateria; aqui
+      # confere-se que a Cloudflare leu o ficheiro.)
+      - name: Os endereços antigos das praias reencaminham
+        run: |
+          for u in /praia-rodanho-zona-de-naturista-tolerado/ /praia-rodanho-zona-de-naturista-tolerado /caramelo-beach/; do
+            r=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 20 "https://praiometro.pt$u")
+            fim=$(curl -sSL -o /dev/null -w '%{http_code} %{url_effective}' --max-time 20 "https://praiometro.pt$u")
+            echo "  $u -> $r -> $fim"
+            case "$r" in "301 https://praiometro.pt/"*/) ;; *) echo "::error::$u devia dar 301 para uma praia e deu $r"; exit 1 ;; esac
+            case "$fim" in "200 https://praiometro.pt$u") echo "::error::$u não saiu do sítio"; exit 1 ;; "200 "*) ;; *) echo "::error::$u acabou em $fim"; exit 1 ;; esac
+          done
+
       # Tudo com `if`, e nunca `grep -q ... && exit 1`: uma procura que não
       # encontra devolve 1, e se for o último comando do passo o passo falha
       # exactamente quando está tudo bem.

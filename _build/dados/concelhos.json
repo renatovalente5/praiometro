@@ -524,11 +524,6 @@
 "di": "Faro",
 "dico": "0815"
 },
-"37.0440,-8.8666": {
-"co": "Vila do Bispo",
-"di": "Faro",
-"dico": "0815"
-},
 "37.0440,-8.8851": {
 "co": "Vila do Bispo",
 "di": "Faro",
@@ -618,11 +613,6 @@
 "co": "Tavira",
 "di": "Faro",
 "dico": "0814"
-},
-"37.0648,-8.7929": {
-"co": "Vila do Bispo",
-"di": "Faro",
-"dico": "0815"
 },
 "37.0650,-8.8216": {
 "co": "Vila do Bispo",
@@ -779,11 +769,6 @@
 "di": "Faro",
 "dico": "0801"
 },
-"37.0796,-7.6747": {
-"co": "Tavira",
-"di": "Faro",
-"dico": "0814"
-},
 "37.0797,-8.2643": {
 "co": "Albufeira",
 "di": "Faro",
@@ -928,11 +913,6 @@
 "co": "Albufeira",
 "di": "Faro",
 "dico": "0801"
-},
-"37.0889,-8.6686": {
-"co": "Lagos",
-"di": "Faro",
-"dico": "0807"
 },
 "37.0892,-8.4151": {
 "co": "Lagoa",
@@ -1129,11 +1109,6 @@
 "di": "Faro",
 "dico": "0806"
 },
-"37.1028,-8.5077": {
-"co": "Lagoa",
-"di": "Faro",
-"dico": "0806"
-},
 "37.1034,-8.5092": {
 "co": "Lagoa",
 "di": "Faro",
@@ -1223,11 +1198,6 @@
 "co": "Tavira",
 "di": "Faro",
 "dico": "0814"
-},
-"37.1186,-8.6414": {
-"co": "Lagos",
-"di": "Faro",
-"dico": "0807"
 },
 "37.1189,-8.9307": {
 "co": "Vila do Bispo",
@@ -1358,11 +1328,6 @@
 "co": "Castro Marim",
 "di": "Faro",
 "dico": "0804"
-},
-"37.1736,-7.4224": {
-"co": "Vila Real de Santo António",
-"di": "Faro",
-"dico": "0816"
 },
 "37.1739,-7.4789": {
 "co": "Castro Marim",
@@ -1860,11 +1825,6 @@
 "dico": "0211"
 },
 "37.8146,-25.5607": {
-"co": "Ribeira Grande",
-"di": "Ilha de São Miguel (Açores)",
-"dico": "4205"
-},
-"37.8147,-25.5509": {
 "co": "Ribeira Grande",
 "di": "Ilha de São Miguel (Açores)",
 "dico": "4205"
@@ -4969,11 +4929,6 @@
 "di": "Coimbra",
 "dico": "0608"
 },
-"40.5173,-8.7826": {
-"co": "Mira",
-"di": "Coimbra",
-"dico": "0608"
-},
 "40.5187,-7.3314": {
 "co": "Guarda",
 "di": "Guarda",
@@ -5049,11 +5004,6 @@
 "di": "Viseu",
 "dico": "1821"
 },
-"40.6070,-8.7484": {
-"co": "Ílhavo",
-"di": "Aveiro",
-"dico": "0110"
-},
 "40.6083,-7.2998": {
 "co": "Guarda",
 "di": "Guarda",
@@ -5125,11 +5075,6 @@
 "dico": "1824"
 },
 "40.7371,-8.7232": {
-"co": "Murtosa",
-"di": "Aveiro",
-"dico": "0112"
-},
-"40.7450,-8.6781": {
 "co": "Murtosa",
 "di": "Aveiro",
 "dico": "0112"

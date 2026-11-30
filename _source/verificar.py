@@ -47,6 +47,35 @@ class Q(http.server.SimpleHTTPRequestHandler):
         if m and m.group(1) in SLUG_ID:
             return os.path.join(RAIZ, 'index.html')
         return super().translate_path(path)
+    def send_head(self):
+        """OS ENDEREÇOS ANTIGOS DAS PRAIAS (desde 30 nov 2026): uma praia que
+        mudou de nome, ou que se juntou a outra, responde com um 301 para a de
+        hoje. No ar é a Cloudflare que o faz, a partir do _site/_redirects; aqui
+        lê-se ESSE ficheiro, e não o cadeado, para a bateria provar o que vai
+        para o ar."""
+        p = self.path.split('?', 1)[0].split('#', 1)[0]
+        if p in REENCAMINHAR:
+            destino, codigo = REENCAMINHAR[p]
+            self.send_response(codigo)
+            self.send_header('Location', destino)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return None
+        return super().send_head()
+def _ler_redirects():
+    f = os.path.join(RAIZ, '_site', '_redirects')
+    r = {}
+    if os.path.exists(f):
+        for l in open(f, encoding='utf8'):
+            l = l.strip()
+            if not l or l.startswith('#'):
+                continue
+            c = l.split()
+            # O primeiro que casa é o que vale, como na Cloudflare.
+            if len(c) >= 2 and c[0] not in r:
+                r[c[0]] = (c[1], int(c[2]) if len(c) > 2 else 302)
+    return r
+REENCAMINHAR = _ler_redirects()
 # O cadeado dos endereços: slug -> coordenada, e coordenada -> slug.
 _cadeado = json.load(open(os.path.join(RAIZ, '_build', 'dados', 'slugs.json'), encoding='utf8'))
 SLUG_ID = {v['slug']: k for k, v in _cadeado.items()}
@@ -702,6 +731,26 @@ try:
                  % (quem, d['titulo'], _titulo_gerado(ID_SLUG.get(quem, '?'))))
         else:
             print('  escolher        ✓ o atalho escreve %s e o título dela' % esp)
+
+    # 8. OS ENDEREÇOS ANTIGOS (desde 30 nov 2026): o de uma praia que mudou de
+    #    nome, ou que se juntou a outra, leva à de hoje — com e sem a barra do
+    #    fim — e abre ESSA praia. O servidor responde-lhes com o _site/_redirects
+    #    (o mesmo ficheiro que a Cloudflare lê); escolhem-se do cadeado, o
+    #    primeiro e o último por ordem, para não depender de uma praia em concreto.
+    _antigos = sorted((a, v['slug'], v['n']) for v in _cadeado.values() for a in v.get('antigos', []))
+    if not _antigos:
+        print('  endereço antigo — o cadeado não tem nenhum: nada a medir')
+    _provas = [(_antigos[0], '/'), (_antigos[-1], '')] if _antigos else []
+    for (_a, _s, _n), _barra in _provas:
+        c.abrir('http://127.0.0.1:%d/%s%s' % (PORTA, _a, _barra), espera=1.0)
+        _esperar(c, "location.pathname === %s && (document.getElementById('procura')||{}).value === %s"
+                 % (json.dumps('/%s/' % _s), json.dumps(_n)))
+        d = json.loads(c.js(_LER))
+        if d['caminho'] != '/%s/' % _s or d['caixa'] != _n:
+            erro('/%s%s devia levar a /%s/ («%s») e ficou em %s («%s»)'
+                 % (_a, _barra, _s, _n, d['caminho'], d['caixa']))
+        else:
+            print('  endereço antigo ✓ /%s%s leva a /%s/ e abre «%s»' % (_a, _barra, _s, _n))
 finally:
     c.fechar()
 
@@ -3493,6 +3542,31 @@ else:
     else:
         print('  páginas de praia   ✓ %d, cada uma com o seu canonical, noindex, follow, '
               'fora do sitemap, e o corpo da entrada' % _n)
+
+    # OS ENDEREÇOS ANTIGOS, no ficheiro que vai para o ar (desde 30 nov 2026):
+    # cada antigo do cadeado tem as duas regras (com e sem a barra) a apontar
+    # para a página de hoje, e nenhum tem página própria — a Cloudflare dá
+    # sempre razão ao _redirects, e uma página atrás de um 301 ficava
+    # inalcançável sem erro nenhum à vista.
+    _esp = {}
+    for _v in _cadeado.values():
+        for _a in _v.get('antigos', []):
+            _esp['/%s/' % _a] = ('/%s/' % _v['slug'], 301)
+            _esp['/%s' % _a] = ('/%s/' % _v['slug'], 301)
+    _malR = []
+    if REENCAMINHAR != _esp:
+        _malR.append('o _redirects não diz o que o cadeado diz (%d regras, o cadeado pede %d)'
+                     % (len(REENCAMINHAR), len(_esp)))
+    for _src, (_dst, _cod) in REENCAMINHAR.items():
+        if os.path.exists(os.path.join(_SITE, _src.strip('/'), 'index.html')):
+            _malR.append('%s tem página e reencaminha' % _src)
+        if not os.path.exists(os.path.join(_SITE, _dst.strip('/'), 'index.html')):
+            _malR.append('%s leva a %s, que não tem página' % (_src, _dst))
+    if _malR:
+        erro('endereços antigos: %s' % _malR[:4])
+    else:
+        print('  endereços antigos  ✓ %d, cada um com um 301 para uma página que existe, '
+              'e nenhum por cima de uma' % (len(_esp) // 2))
 
 # A privacidade está fora do Google de propósito. As duas metades desta decisão
 # têm de andar sempre juntas: `noindex` na página E fora do sitemap. Só uma

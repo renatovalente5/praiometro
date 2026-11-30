@@ -10,6 +10,7 @@ export type Praia = {
   b?: string;     // campo de procura (derivado)
   bl?: number;    // comprimento do nome normalizado (desempate)
   al?: string | null; // o nome oficial que fez o encontro
+  j?: string[];   // as que se juntaram a esta (pela chave): o favorito delas passa para esta
 };
 
 // Tem de fazer EXACTAMENTE a mesma limpeza que o app.js do site.
@@ -31,6 +32,8 @@ export function idDe(p: { la: number; lo: number }): string {
 }
 
 const PORID = new Map(PRAIAS.map((p) => [idDe(p), p]));
+// A que se juntou a outra (campo j, desde 30 nov 2026) chega à que fica — nunca por cima de uma que exista.
+for (const p of PRAIAS) for (const k of p.j ?? []) if (!PORID.has(k)) PORID.set(k, p);
 export function praiaPorId(id: string): Praia | undefined {
   return PORID.get(id);
 }

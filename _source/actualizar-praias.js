@@ -94,6 +94,75 @@ const AGUA_FECHADA = {
   '41.8229,-8.5966': 'Praia Fluvial da Toca: rio Labruja; a API marinha respondeu com o mar a 16 km',
 };
 
+/* OS NOMES DO OSM QUE NÃO SÃO O NOME DA PRAIA, e o que o site mostra.
+   =============================================================
+   O OSM é a fonte dos nomes, e a regra lá de cima («renomear decide-se»)
+   segue-o sempre. Mas há nomes no OSM que não são o nome de praia nenhuma, e
+   o site mostrava-os como se fossem. Em 2015 um editor importou uma lista de
+   praias naturistas com nomes como «Praia Rio Alto Naturista» — e pôs a do Rio
+   Alto 1,3 km a sul dela, em cima da Praia de Paimó —; em 2024 e 2026 outro
+   desenhou as «zonas naturistas» de várias praias; e houve quem escrevesse em
+   inglês. Treze nomes destes chegaram ao site (visto a 30 nov 2026).
+
+   CORRIGE-SE AQUI, E NÃO À MÃO NO data/praias.json. À mão, a recolha seguinte
+   encontrava o nome antigo do OSM no mesmo sítio e «renomeava» a praia de
+   volta, sem ninguém dar por isso.
+
+   Cada correcção vale para ESSE nome do OSM naquele sítio (a menos de
+   M_MESMO_SITIO). Se o OSM mudar o nome, ela deixa de se aplicar e o relatório
+   di-lo; o nome novo, se for outro, aparece como renomeação para decidir. */
+const NOME_CERTO = [
+  { la: 41.66158, lo: -8.82434, osm: 'Praia Rodanho - zona de Naturista tolerado', n: 'Praia do Rodanho',
+    porque: 'é a água balnear oficial «Rodanho» (APA PTCX7D); o resto do nome descreve uma ponta dela' },
+  { la: 41.43314, lo: -8.78375, osm: 'Praia Rio Alto Naturista', n: 'Praia de Paimó',
+    porque: 'está a 170 m da água balnear «Paimó/Aguçadoura» (PTCD8J); a Praia do Rio Alto é 1,3 km a norte, na Estela' },
+  { la: 37.12685, lo: -8.92507, osm: 'Praia Cordama Naturista', n: 'Praia dos Mouranitos',
+    porque: 'é a enseada entre a Barriga e o Mirouço; a Cordoama («Cordama») fica 2,2 km a sul' },
+  { la: 40.59319, lo: -8.75804, osm: 'Praia Naturistas da Costa Nova em Aveiro', n: 'Praia da Costinha',
+    porque: 'é a praia entre a Costa Nova e a Vagueira, na Gafanha do Carmo; o OSM tem lá uma descrição' },
+  { la: 37.81665, lo: -25.54842, osm: 'Areal de Santa Barbara', n: 'Areal de Santa Bárbara',
+    porque: 'o nome da água balnear oficial (PTAP8T), com o acento' },
+];
+
+/* OS QUE NÃO SÃO UMA PRAIA À PARTE, e a praia do site em que se juntam.
+   =============================================================
+   Um bar de praia, um hotel, dois spots de kitesurf na ria de Aveiro, e
+   sobretudo pedaços de praias que o site já tem: a «zona naturista» desenhada
+   como praia nova entrava com cartão próprio a 150-450 m da praia a que
+   pertence — a mesma areia duas vezes, com dois nomes e a mesma previsão.
+
+   Sem isto, a recolha seguinte via o objecto no OSM sem cartão a menos de 60 m
+   e trazia-o de volta como praia NOVA. Com isto, conta como visto, e a praia
+   em que se juntou (`em`, a coordenada do cartão dela) também.
+
+   A que fica guarda no campo `j` o id da que saiu. É por ele que o favorito de
+   quem a tinha passa para a que fica (favoritos.js), e que o endereço antigo
+   — /caramelo-beach/ — passa a levar à página dela (gerar-slugs.js). */
+const PARTE_DE = [
+  { la: 37.11856, lo: -8.64142, osm: 'Nudisme -Naturist-FKK strand', em: [37.11926, -8.63764],
+    porque: 'a ponta naturista da Meia Praia, a 340 m do cartão dela' },
+  { la: 37.17359, lo: -7.42241, osm: 'Caramelo Beach', em: [37.17196, -7.41778],
+    porque: 'um bar de praia (beach_resort com operador) na Praia de Santo António' },
+  { la: 37.08885, lo: -8.6686, osm: 'Pinheiro Beach', em: [37.08434, -8.66727],
+    porque: 'uma enseada de 47 m ao lado do Camilo, a que um editor deu em 2026 o nome, em inglês, da Praia dos Pinheiros' },
+  { la: 37.81465, lo: -25.55092, osm: 'Santa Bárbara Eco-Beach Resort', em: [37.81665, -25.54842],
+    porque: 'um hotel (tem morada), a 310 m do Areal de Santa Bárbara' },
+  { la: 37.10281, lo: -8.50771, osm: 'Praia Afurada Naturista', em: [37.1034, -8.50923],
+    porque: 'a ponta naturista da Praia da Afurada, a 150 m' },
+  { la: 37.06481, lo: -8.79295, osm: 'Praia de Cabanas Velhas (Naturista)', em: [37.06557, -8.79558],
+    porque: 'a ponta naturista da água balnear «Almádena - Cabanas Velhas», a 250 m do cartão dela' },
+  { la: 37.04396, lo: -8.86655, osm: 'Praia do Zavial Naturista', em: [37.0464, -8.87049],
+    porque: 'a ponta naturista do Zavial, a 440 m' },
+  { la: 40.51732, lo: -8.78259, osm: 'Praia Duna Alta Naturista', em: [40.53372, -8.77817],
+    porque: 'o ponto de 2015 está 3 km a sul da Duna Alta, em cima do Areão (a 420 m da água balnear oficial)' },
+  { la: 37.0796, lo: -7.67471, osm: 'Praia Naturista do Barril', em: [37.07389, -7.68675],
+    porque: 'a zona naturista a poente do Barril, entre os dois cartões dele' },
+  { la: 40.60698, lo: -8.7484, osm: 'Kitesurf und Wingsurfspot Costa Nova (Süd)', em: [40.62008, -8.75298],
+    porque: 'um spot de kitesurf no lado da ria, e não uma praia de banhos' },
+  { la: 40.74502, lo: -8.67809, osm: 'Spot Mama Prada', em: [40.75381, -8.70154],
+    porque: 'um spot de kitesurf na ria, a 2,3 km do Monte Branco' },
+];
+
 const KM_IGUAL = 3.0;          /* o mesmo nome a menos disto é a mesma praia */
 const M_MESMO_SITIO = 60;      /* coordenadas a menos disto são o mesmo ponto */
 const KM_MESMA_PRAIA = 2.5;    /* o mesmo núcleo de nome a menos disto é a mesma praia */
@@ -138,6 +207,37 @@ const nucleo = (s) => semAcentos(s)
   .trim();
 const coord = (e) => (e.center ? [e.center.lat, e.center.lon] : [e.lat, e.lon]);
 const metros = (a, b) => Math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 88000);
+
+/* A chave de uma praia — a coordenada com 4 casas, a mesma dos favoritos e do
+   cadeado dos endereços (_build/lib/slug.js). */
+const idDe = (p) => Number(p.la).toFixed(4) + ',' + Number(p.lo).toFixed(4);
+const ali = (q, c) => metros([q.la, q.lo], c) < M_MESMO_SITIO;
+
+/* AS CORRECÇÕES APLICAM-SE PRIMEIRO, e a comparação com o OSM corre já sobre a
+   lista corrigida: assim um nome corrigido não aparece como «renomeado no OSM»
+   e um pedaço que saiu não aparece como «sumido».
+   Mexe na lista que recebe; devolve o que mudou, para o relatório e para o
+   --verificar chumbar enquanto o ficheiro não estiver corrigido. */
+function corrigir(praias) {
+  const renomear = [], juntar = [], orfas = [];
+  for (const q of NOME_CERTO) {
+    const p = praias.find((x) => ali(q, [x.la, x.lo]) && (x.n === q.osm || x.n === q.n));
+    if (!p) { orfas.push(`«${q.n}»: não há cartão «${q.osm}» em ${q.la},${q.lo}`); continue; }
+    if (p.n !== q.n) { renomear.push({ de: p.n, para: q.n }); p.n = q.n; }
+  }
+  for (const q of PARTE_DE) {
+    const fica = praias.find((x) => metros(q.em, [x.la, x.lo]) < M_MESMO_SITIO);
+    if (!fica) { orfas.push(`«${q.osm}» junta-se a ${q.em}, e lá não há cartão`); continue; }
+    const i = praias.findIndex((x) => x !== fica && ali(q, [x.la, x.lo]) && x.n === q.osm);
+    if (i < 0) continue;                                  /* já estava junta */
+    const p = praias[i];
+    /* O `j` da que saiu vem junto: uma junta de uma junta continua a chegar. */
+    fica.j = [...new Set([...(fica.j || []), idDe(p), ...(p.j || [])])];
+    praias.splice(i, 1);
+    juntar.push({ de: p.n, em: fica.n });
+  }
+  return { renomear, juntar, orfas };
+}
 
 /* ------------------------------------------------------------ recolher --- */
 /* Os servidores do Overpass. O de.de é o principal; o kumi é espelho. Nenhum
@@ -395,6 +495,9 @@ async function saoDeMar(pontos) {
   console.log(`cópia do OSM: ${base}${dias == null ? '' : ` (há ${dias} dia${dias === 1 ? '' : 's'})`}`
     + `, ${dados.elements.length} elementos`);
 
+  /* --- as correcções feitas à mão (NOME_CERTO, PARTE_DE) ---------------- */
+  const corrigido = corrigir(praias);
+
   /* --- casar por nome + proximidade, que é como a lista foi montada ------ */
   const porNome = new Map();
   for (const p of praias) {
@@ -410,11 +513,25 @@ async function saoDeMar(pontos) {
   const oficiais = casarComOficiais(dados.elements);
   console.log(`  reconhecidos como águas balneares oficiais: ${oficiais.size}`);
   for (const e of dados.elements) {
-    const nome = (e.tags || {}).name;
-    if (!nome) continue;
+    const doOsm = (e.tags || {}).name;
+    if (!doOsm) continue;
+    const c = coord(e);
+    /* Um pedaço de outra praia (PARTE_DE): visto, e conta como a praia em que
+       se juntou. Antes do lixo(): é reconhecido pelo nome e pelo sítio, e não
+       pelas etiquetas, que podem mudar sem ele deixar de ser o mesmo. */
+    const parte = PARTE_DE.find((q) => q.osm === doOsm && ali(q, c));
+    if (parte) {
+      parte.visto = true;
+      const fica = praias.find((p) => metros(parte.em, [p.la, p.lo]) < M_MESMO_SITIO);
+      if (fica) usadas.add(fica);
+      continue;
+    }
+    /* Um nome que o OSM tem errado (NOME_CERTO): compara-se com o do site. */
+    const certo = NOME_CERTO.find((q) => q.osm === doOsm && ali(q, c));
+    if (certo) certo.visto = true;
+    const nome = certo ? certo.n : doOsm;
     const porque = lixo(e.tags || {}, oficiais.has(e));
     if (porque) { descartados.set(porque, (descartados.get(porque) || 0) + 1); continue; }
-    const c = coord(e);
     const iguais = (porNome.get(semAcentos(nome)) || [])
       .filter((p) => metros([p.la, p.lo], c) < KM_IGUAL * 1000);
     if (iguais.length) { iguais.forEach((p) => usadas.add(p)); continue; }
@@ -627,13 +744,31 @@ async function saoDeMar(pontos) {
     console.log(`     ${s.n} ${s.la},${s.lo}${k ? '  — conhecida: ' + k : '  ← NOVA'}`);
   }
 
+  /* As correcções à mão: as que o ficheiro ainda não tem chumbam o
+     --verificar (alguém mexeu no data/praias.json, ou ainda não se correu
+     isto); as que o OSM já não pede só se dizem — mudou o nome lá, ou o
+     objecto saiu, e o que isso trouxer aparece nas linhas de cima. */
+  const { renomear, juntar } = corrigido;
+  const porVer = [...NOME_CERTO, ...PARTE_DE].filter((q) => !q.visto);
+  console.log(`  nomes do OSM corrigidos à mão: ${NOME_CERTO.length}, `
+    + `pedaços juntos a outra praia: ${PARTE_DE.length}`
+    + (renomear.length || juntar.length
+      ? `  (por aplicar no ficheiro: ${renomear.length + juntar.length})` : ''));
+  for (const r of renomear) console.log(`     «${r.de}» -> «${r.para}»`);
+  for (const j of juntar) console.log(`     «${j.de}» junta-se a «${j.em}»`);
+  for (const o of corrigido.orfas) console.log(`     ⚠ ${o}`);
+  if (porVer.length) {
+    console.log(`  ⚠ ${porVer.length} correcção(ões) que o OSM já não pede (o nome mudou lá, ou o objecto saiu):`);
+    for (const q of porVer) console.log(`     «${q.osm}» ${q.la},${q.lo}`);
+  }
+
   /* OS CONFLITOS CONTAM. Sem isto, uma praia recusada por ter o nome de outra
      desaparecia em silêncio: o `--verificar` saía 0, o passo do CI escrevia
      «✅ a lista bate certo com o OpenStreetMap», e a praia nunca entrava em
      corrida nenhuma. O `nada` é a resposta à pergunta «há alguma coisa por
      decidir?», e um conflito é precisamente isso. */
   const nada = !renomeadas.length && !novas.length && !novasSumidas.length
-    && !fechadas.length && !novosConflitos.length;
+    && !fechadas.length && !novosConflitos.length && !renomear.length && !juntar.length;
 
   if (process.argv.includes('--verificar')) {
     if (nada) { console.log('✓ a lista bate certo com a cópia do OSM'); process.exit(0); }
@@ -667,12 +802,13 @@ async function saoDeMar(pontos) {
     console.log('AS QUE SUMIRAM FICARAM NO FICHEIRO, de propósito: uma praia que');
     console.log('desaparece do OSM pode ter sido apagada por engano. Decide-se à mão.');
   }
-  if (novas.length) {
+  if (novas.length || renomear.length || juntar.length) {
     console.log('');
     console.log('A SEGUIR, e por esta ordem:');
     console.log('   python3 _source/gerar-concelhos.py     (o concelho das novas)');
     console.log('   node _source/gerar-regioes.js          (a região vem do concelho)');
-    console.log('   node _source/gerar-slugs.js --escrever (o endereço de cada uma)');
+    console.log('   node _source/actualizar-balneares.js   (os nomes oficiais, campo a)');
+    console.log('   node _source/gerar-slugs.js --escrever (o endereço de cada uma; o antigo reencaminha)');
     console.log('   node _source/gerar-praias.js           (os hubs)');
   }
 })().catch((e) => morrer('actualizar-praias.js', e));

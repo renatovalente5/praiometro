@@ -150,6 +150,44 @@ const praiasGeradas = [];
     process.exit(1);
   }
   console.log(`praias: ${praiasGeradas.length} páginas, uma por praia, em /<slug>/`);
+
+  /* ------------------------------------------- os endereços antigos ----
+     Uma praia que mudou de nome, ou que se juntou a outra, deixou para trás o
+     endereço que tinha — e esse endereço anda em conversas do WhatsApp, nos
+     favoritos do browser, no histórico. O cadeado guarda-os (`antigos`), e
+     aqui viram o _site/_redirects: a Cloudflare lê-o na publicação (não o
+     serve) e responde a cada um com um 301 para o endereço de hoje. Com e sem
+     a barra do fim, porque a regra casa com o caminho exacto.
+
+     UM ANTIGO NUNCA TAPA UMA PÁGINA. As regras do _redirects ganham a
+     qualquer ficheiro que exista no mesmo caminho: uma página de praia atrás
+     de um reencaminhamento ficava inalcançável, e sem erro nenhum à vista. */
+  const linhas = [];
+  const antigos = new Set();
+  for (const v of Object.values(cadeado)) {
+    for (const a of v.antigos || []) {
+      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(a) || S.RESERVADOS.has(a) || ocupados.has(a)
+          || vistos.has(a) || antigos.has(a)) {
+        console.error(`NÃO PUBLICAR — o endereço antigo «${a}» de «${v.n}» é inválido, reservado, `
+          + 'repetido, ou taparia uma página que existe');
+        process.exit(1);
+      }
+      antigos.add(a);
+      linhas.push(`/${a}/ /${v.slug}/ 301`, `/${a} /${v.slug}/ 301`);
+    }
+  }
+  /* O tecto da Cloudflare para um _redirects: 2000 regras estáticas. Acima
+     disso as que sobram eram ignoradas sem aviso — passa-se ao Bulk Redirects. */
+  if (linhas.length > 2000) {
+    console.error(`NÃO PUBLICAR — ${linhas.length} reencaminhamentos, e o _redirects aceita 2000`);
+    process.exit(1);
+  }
+  fs.writeFileSync(path.join(SAIDA, '_redirects'),
+    '# Endereços antigos das praias (renomeadas, ou juntas a outra) -> o de hoje.\n'
+    + '# Escrito pelo _build/gerar.js a partir do _build/dados/slugs.json: não editar.\n'
+    + linhas.join('\n') + (linhas.length ? '\n' : ''));
+  conta.n++;
+  console.log(`endereços antigos: ${antigos.size}, com um 301 para o de hoje (_redirects)`);
 }
 
 /* ------------------------------------------- a versão do service worker */
@@ -272,7 +310,7 @@ if (intrusos.length) {
   intrusos.forEach(f => console.error('   ' + f));
   process.exit(1);
 }
-for (const obrigatorio of ['CNAME', 'index.html', 'robots.txt', 'sitemap.xml', 'sw.js',
+for (const obrigatorio of ['CNAME', 'index.html', 'robots.txt', 'sitemap.xml', 'sw.js', '_redirects',
                            'assets/css/estilo.css', 'assets/css/texto.css',
                            'data/praias.json', 'data/mapa.json', 'metodologia/index.html',
                            'nortada/index.html', 'praias/index.html',

@@ -13,7 +13,17 @@ async function ler(): Promise<string[]> {
   if (cache) return cache;
   try {
     const v = await AsyncStorage.getItem(CHAVE);
-    cache = v ? JSON.parse(v) : [];
+    const guardados: string[] = v ? JSON.parse(v) : [];
+    // A que se juntou a outra passa para a que fica (o praiaPorId segue o campo j),
+    // e a mesma praia duas vezes fica uma só.
+    const atuais = [...new Set(guardados.map((id) => {
+      const p = praiaPorId(id);
+      return p ? idDe(p) : id;
+    }))];
+    cache = atuais;
+    if (atuais.length !== guardados.length || atuais.some((x, i) => x !== guardados[i])) {
+      AsyncStorage.setItem(CHAVE, JSON.stringify(atuais)).catch(() => {});
+    }
   } catch {
     cache = [];
   }

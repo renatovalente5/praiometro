@@ -239,11 +239,6 @@
 "di": "Ilha da Madeira (Madeira)",
 "dico": "3101"
 },
-"32.7626,-16.7983": {
-"co": "Machico",
-"di": "Ilha da Madeira (Madeira)",
-"dico": "3104"
-},
 "32.7682,-16.8216": {
 "co": "Machico",
 "di": "Ilha da Madeira (Madeira)",
@@ -1574,6 +1569,11 @@
 "di": "Beja",
 "dico": "0211"
 },
+"37.5932,-8.8163": {
+"co": "Odemira",
+"di": "Beja",
+"dico": "0211"
+},
 "37.6017,-8.8172": {
 "co": "Odemira",
 "di": "Beja",
@@ -1668,6 +1668,11 @@
 "co": "Vila Franca do Campo",
 "di": "Ilha de São Miguel (Açores)",
 "dico": "4206"
+},
+"37.7075,-25.5088": {
+"co": "Lagoa",
+"di": "Ilha de São Miguel (Açores)",
+"dico": "4201"
 },
 "37.7133,-25.4957": {
 "co": "Lagoa",
@@ -2418,6 +2423,11 @@
 "co": "Sesimbra",
 "di": "Setúbal",
 "dico": "1511"
+},
+"38.4689,-8.8861": {
+"co": "Grândola",
+"di": "Setúbal",
+"dico": "1505"
 },
 "38.4722,-28.1996": {
 "co": "São Roque do Pico",
@@ -3690,6 +3700,11 @@
 "dico": "1404"
 },
 "39.3113,-9.3469": {
+"co": "Peniche",
+"di": "Leiria",
+"dico": "1014"
+},
+"39.3240,-9.3613": {
 "co": "Peniche",
 "di": "Leiria",
 "dico": "1014"
@@ -6284,6 +6299,11 @@
 "di": "Viana do Castelo",
 "dico": "1609"
 },
+"41.6474,-8.4146": {
+"co": "Vila Verde",
+"di": "Braga",
+"dico": "0313"
+},
 "41.6550,-8.3999": {
 "co": "Amares",
 "di": "Braga",
@@ -6423,6 +6443,11 @@
 "co": "Caminha",
 "di": "Viana do Castelo",
 "dico": "1602"
+},
+"41.8229,-8.5966": {
+"co": "Ponte de Lima",
+"di": "Viana do Castelo",
+"dico": "1607"
 },
 "41.8350,-8.5900": {
 "co": "Ponte de Lima",

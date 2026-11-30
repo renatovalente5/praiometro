@@ -86,6 +86,12 @@ const AGUA_FECHADA = {
      marinha responde-lhe com o Atlântico — a única praia com «fluvial» no nome
      que ficou marcada como mar. */
   '41.9566,-8.7461': 'Praia Fluvial da Lenta: estuário do Minho, a 10 km da foz',
+  /* E um rio que a API marinha foi buscar longe. A Praia Fluvial da Toca é no
+     rio Labruja, em Cepões (Ponte de Lima), e a API respondeu-lhe com a célula
+     de 41,79 / −8,79, no mar ao largo de Afife, a 16 km: quando não há célula
+     de mar no ponto, encaixa na mais próxima, por longe que esteja. Entrou como
+     mar a 30 nov 2026 e foi apanhada a olho. */
+  '41.8229,-8.5966': 'Praia Fluvial da Toca: rio Labruja; a API marinha respondeu com o mar a 16 km',
 };
 
 const KM_IGUAL = 3.0;          /* o mesmo nome a menos disto é a mesma praia */
@@ -398,6 +404,7 @@ async function saoDeMar(pontos) {
   }
   const usadas = new Set();
   const novas = [], renomeadas = [], outroNome = [], conflitos = [];
+  const resto = [];
 
   const descartados = new Map();
   const oficiais = casarComOficiais(dados.elements);
@@ -430,6 +437,21 @@ async function saoDeMar(pontos) {
       const jaTem = praias.find((p) => metros([p.la, p.lo], [oficial.la, oficial.lo]) < M_OFICIAL);
       if (jaTem) { usadas.add(jaTem); continue; }
     }
+    resto.push({ e, nome, c });
+  }
+  /* EM DUAS VOLTAS: primeiro tudo o que casa pelo nome, depois o resto.
+     Numa volta só, a resposta dependia da ORDEM dos ids do OSM. Foi o que
+     aconteceu à Praia do Submarino, em Portimão: no OSM são três areais
+     seguidos, e a 20 out 2026 um editor chamou «Praia do Valentim de
+     Carvalho» ao de oeste, tirou o nome ao do meio — onde está o ponto do
+     site — e deixou o de leste como «Praia do Submarino», a 71 m. O de oeste
+     tem o id mais baixo, chegava primeiro, e o ponto do site, ainda por usar,
+     era dado como RENOMEADO. Aplicado, o site chamava-lhe Valentim de Carvalho
+     debaixo do endereço /praia-do-submarino/, e na noite seguinte o de leste
+     aparecia como praia NOVA, a 71 m e com o endereço dela já tomado.
+     Um nome que o OSM ainda tem ali não mudou: só depois de todos os nomes
+     casarem é que outro nome no mesmo sítio pode querer dizer «mudou». */
+  for (const { e, nome, c } of resto) {
     /* Sem o nome: é o MESMO PONTO com outro nome, ou é ponto novo? */
     const noSitio = praias.filter((p) => metros([p.la, p.lo], c) < M_MESMO_SITIO);
     if (noSitio.length === 1 && !usadas.has(noSitio[0])) {
@@ -546,7 +568,21 @@ async function saoDeMar(pontos) {
       if (pontos.some((q) => metros(q, [p.la, p.lo]) < M_MESMO_SITIO)) designadas.add(p);
     }
   }
+  /* AS QUE SAÍRAM DO OSM E FICAM NO SITE, decididas à mão e com a razão à
+     frente — como os conflitos conhecidos, e pela mesma razão: um aviso que
+     volta todas as noites por uma coisa já vista e decidida deixa de se ler.
+     Uma que saia de facto continua a parar tudo. */
+  const SUMIDA_CONHECIDA = {
+    /* A 24 out 2026, ao acertar os percursos do Trilho do Ornal (changeset
+       190983562), um editor apagou o nó natural=beach «Prainha fluvial» e pôs,
+       no MESMO changeset e a 11 m, um leisure=bathing_place sem nome (nó
+       14316540217), no rio Baceiro, ao pé do Parâmio. O sítio de banho
+       continua lá; perdeu um nome que era só uma descrição. A consulta só
+       traz objectos com nome, e por isso não o vê. */
+    '41.89821,-6.85301': 'Prainha fluvial: o OSM tem lá um sítio de banho sem nome, a 11 m',
+  };
   const sumidas = praias.filter((p) => !usadas.has(p) && !designadas.has(p));
+  const novasSumidas = sumidas.filter((p) => !SUMIDA_CONHECIDA[p.la + ',' + p.lo]);
   if (descartados.size) {
     const total = [...descartados.values()].reduce((a, b) => a + b, 0);
     console.log(`  descartados por nao serem sitio de banho: ${total}`);
@@ -584,15 +620,19 @@ async function saoDeMar(pontos) {
   console.log(`  novas no OSM: ${novas.length}`);
   for (const n of novas) console.log(`     ${n.n} (${n.tipo}) ${n.la},${n.lo}`);
   console.log(`  no site e já não no OSM: ${sumidas.length}`
+    + (sumidas.length && !novasSumidas.length ? ' (todas conhecidas)' : '')
     + (designadas.size ? `  (e ${designadas.size} que entraram pela lista da APA e o OSM nunca teve)` : ''));
-  for (const s of sumidas) console.log(`     ${s.n} ${s.la},${s.lo}`);
+  for (const s of sumidas) {
+    const k = SUMIDA_CONHECIDA[s.la + ',' + s.lo];
+    console.log(`     ${s.n} ${s.la},${s.lo}${k ? '  — conhecida: ' + k : '  ← NOVA'}`);
+  }
 
   /* OS CONFLITOS CONTAM. Sem isto, uma praia recusada por ter o nome de outra
      desaparecia em silêncio: o `--verificar` saía 0, o passo do CI escrevia
      «✅ a lista bate certo com o OpenStreetMap», e a praia nunca entrava em
      corrida nenhuma. O `nada` é a resposta à pergunta «há alguma coisa por
      decidir?», e um conflito é precisamente isso. */
-  const nada = !renomeadas.length && !novas.length && !sumidas.length
+  const nada = !renomeadas.length && !novas.length && !novasSumidas.length
     && !fechadas.length && !novosConflitos.length;
 
   if (process.argv.includes('--verificar')) {
@@ -615,11 +655,14 @@ async function saoDeMar(pontos) {
       console.log(`  ${n.n}: a API marinha diz ${mar[i] ? 'MAR' : 'INTERIOR'}`);
     });
   }
-  praias.sort((a, b) => (a.r || '').localeCompare(b.r || '', 'pt')
-    || a.n.localeCompare(b.n, 'pt'));
+  /* A MESMA ORDEM do actualizar-balneares.js e do actualizar-regionais.js:
+     pelo nome normalizado, e a coordenada a desempatar. Aqui ordenava-se pela
+     região, e a primeira praia nova reescrevia o ficheiro inteiro no diff
+     (914 linhas para 6 praias, a 30 nov 2026). */
+  praias.sort((p, q) => semAcentos(p.n).localeCompare(semAcentos(q.n)) || p.la - q.la);
   fs.writeFileSync(PRAIAS, '[\n' + praias.map((p) => JSON.stringify(p)).join(',\n') + '\n]\n');
   console.log(`data/praias.json — ${praias.length} praias`);
-  if (sumidas.length) {
+  if (novasSumidas.length) {
     console.log('');
     console.log('AS QUE SUMIRAM FICARAM NO FICHEIRO, de propósito: uma praia que');
     console.log('desaparece do OSM pode ter sido apagada por engano. Decide-se à mão.');

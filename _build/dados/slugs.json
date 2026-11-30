@@ -287,12 +287,6 @@
   "co": "Calheta",
   "di": "Ilha da Madeira (Madeira)"
  },
- "32.7626,-16.7983": {
-  "slug": "praia-das-areias",
-  "n": "Praia das Areias",
-  "co": "Machico",
-  "di": "Ilha da Madeira (Madeira)"
- },
  "32.7682,-16.8216": {
   "slug": "praia-da-maiata",
   "n": "Praia da Maiata",
@@ -1889,6 +1883,12 @@
   "co": "Odemira",
   "di": "Beja"
  },
+ "37.5932,-8.8163": {
+  "slug": "praia-do-creleizao",
+  "n": "Praia do Creleizão",
+  "co": "Odemira",
+  "di": "Beja"
+ },
  "37.6017,-8.8172": {
   "slug": "praia-do-cavaleiro",
   "n": "Praia do Cavaleiro",
@@ -2001,6 +2001,12 @@
   "slug": "praia-ilheu-de-vila-franca-do-campo",
   "n": "Praia Ilhéu de Vila Franca do Campo",
   "co": "Vila Franca do Campo",
+  "di": "Ilha de São Miguel (Açores)"
+ },
+ "37.7075,-25.5088": {
+  "slug": "cerco-piscina-natural",
+  "n": "Cerco Piscina Natural",
+  "co": "Lagoa",
   "di": "Ilha de São Miguel (Açores)"
  },
  "37.7133,-25.4957": {
@@ -2901,6 +2907,12 @@
   "slug": "praia-do-penedo-sesimbra",
   "n": "Praia do Penedo",
   "co": "Sesimbra",
+  "di": "Setúbal"
+ },
+ "38.4689,-8.8861": {
+  "slug": "praia-da-duna-cinzenta",
+  "n": "Praia da Duna Cinzenta",
+  "co": "Grândola",
   "di": "Setúbal"
  },
  "38.4722,-28.1996": {
@@ -4430,6 +4442,12 @@
  "39.3113,-9.3469": {
   "slug": "praia-sao-bernardino",
   "n": "Praia São Bernardino",
+  "co": "Peniche",
+  "di": "Leiria"
+ },
+ "39.3240,-9.3613": {
+  "slug": "praia-das-rochas",
+  "n": "Praia das Rochas",
   "co": "Peniche",
   "di": "Leiria"
  },
@@ -7541,6 +7559,12 @@
   "co": "Viana do Castelo",
   "di": "Viana do Castelo"
  },
+ "41.6474,-8.4146": {
+  "slug": "praia-fluvial-da-malheira",
+  "n": "Praia Fluvial da Malheira",
+  "co": "Vila Verde",
+  "di": "Braga"
+ },
  "41.6550,-8.3999": {
   "slug": "praia-fluvial-dos-moinhos",
   "n": "Praia Fluvial dos Moinhos",
@@ -7707,6 +7731,12 @@
   "slug": "praia-de-vila-praia-de-ancora",
   "n": "Praia de Vila Praia de Âncora",
   "co": "Caminha",
+  "di": "Viana do Castelo"
+ },
+ "41.8229,-8.5966": {
+  "slug": "praia-fluvial-da-toca",
+  "n": "Praia Fluvial da Toca",
+  "co": "Ponte de Lima",
   "di": "Viana do Castelo"
  },
  "41.8350,-8.5900": {

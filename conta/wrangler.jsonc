@@ -12,6 +12,7 @@
     // e à Apple. O Worker não precisa de segredo nenhum (ver src/index.js).
     "GOOGLE_CLIENTE": "386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com",
     "APPLE_CLIENTE": "pt.praiometro.site",
+    "APPLE_APP": "pt.praiometro.app",
     "ORIGENS": "https://praiometro.pt,http://localhost:4182",
     // Para onde /entrar/apple devolve a resposta da Apple (no fragmento).
     "SITE": "https://praiometro.pt/"

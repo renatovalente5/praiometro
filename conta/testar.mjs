@@ -162,6 +162,50 @@ console.log('\n== regresso da Apple (form_post) ==');
   ver('o token devolvido entra na conta', r2.estado === 200 && r2.d.id === ea.d.id);
 }
 
+console.log('\n== a app (desde 30 nov 2026) ==');
+{
+  const APPID = cfg.vars.APPLE_APP;
+  // Apple nativa no iPhone: o token vem para o identificador da app, e é a MESMA conta do site.
+  const an = await entrar('apple', tokenApple({ dec: { aud: APPID } }));
+  ver('Apple nativa (aud = a app): entra na mesma conta do site', an.estado === 200 && an.d.id === ea.d.id, `${an.estado} ${an.d && an.d.erro}`);
+  const outraApp = await entrar('apple', tokenApple({ dec: { aud: 'pt.outra.app' } }));
+  ver('recusa: Apple para uma app que não é a nossa', outraApp.estado === 401 && outraApp.d.erro === 'destinatario', `${outraApp.estado} ${outraApp.d && outraApp.d.erro}`);
+  const googleApp = await entrar('google', tokenGoogle({ dec: { aud: APPID } }));
+  ver('recusa: Google com o identificador da app da Apple', googleApp.estado === 401, `${googleApp.estado} ${googleApp.d && googleApp.d.erro}`);
+
+  // O browser do sistema devolve por POST (form_post); daqui segue para a app num endereço fixo.
+  const forma = (caminho, corpo) => fetch(BASE + caminho, { method: 'POST', redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: corpo });
+  const EST = 'app-' + b64u(randomBytes(18));
+  const tg = tokenGoogle();
+  let r = await forma('/entrar/app', new URLSearchParams({ state: EST, id_token: tg.id_token }).toString());
+  let onde = r.headers.get('location') || '';
+  let frag = new URLSearchParams(onde.split('#')[1] || '');
+  ver('Google na app: 303 para praiometro://conta, com o state e o id_token', r.status === 303
+    && onde.startsWith('praiometro://conta#') && frag.get('state') === EST && frag.get('id_token') === tg.id_token, `${r.status} ${onde.slice(0, 40)}`);
+  ver('… sem cache e sem Referer', /no-store/.test(r.headers.get('cache-control') || '') && r.headers.get('referrer-policy') === 'no-referrer');
+  const rg = await entrar('google', { nonce: tg.nonce, id_token: frag.get('id_token') });
+  ver('… e o token devolvido entra na conta', rg.estado === 200 && rg.d.id === eg.d.id);
+  r = await forma('/entrar/app', new URLSearchParams({ state: 'EST4D0', id_token: tokenGoogle().id_token }).toString());
+  ver('recusa: /entrar/app com um state que não é da app', r.status === 400 && !r.headers.get('location'));
+  r = await forma('/entrar/app', new URLSearchParams({ state: 'app-curto', id_token: 'x' }).toString());
+  ver('recusa: state da app curto de mais', r.status === 400);
+  r = await forma('/entrar/app', new URLSearchParams({ state: EST, error: 'access_denied' }).toString());
+  frag = new URLSearchParams((r.headers.get('location') || '').split('#')[1] || '');
+  ver('desistir no Google: o erro segue para a app', r.status === 303 && frag.get('error') === 'access_denied' && frag.get('state') === EST);
+  ver('GET /entrar/app: 404', (await fetch(BASE + '/entrar/app', { redirect: 'manual' })).status === 404);
+
+  // A Apple no Android (pelo browser): o mesmo regresso da Apple, mas de volta à app.
+  const ta = tokenApple();
+  r = await forma('/entrar/apple', new URLSearchParams({ state: EST, code: 'c.0', id_token: ta.id_token }).toString());
+  onde = r.headers.get('location') || '';
+  frag = new URLSearchParams(onde.split('#')[1] || '');
+  ver('Apple pelo browser da app: 303 para praiometro://conta', r.status === 303 && onde.startsWith('praiometro://conta#')
+    && frag.get('id_token') === ta.id_token && !frag.has('code'), `${r.status} ${onde.slice(0, 40)}`);
+  r = await forma('/entrar/apple', new URLSearchParams({ state: 'EST4D0', id_token: ta.id_token }).toString());
+  ver('… e a do site continua a ir para o site', (r.headers.get('location') || '').startsWith(cfg.vars.SITE + '#'));
+}
+
 console.log('\n== praias ==');
 const T = eg.d.token, TA = ea.d.token;
 ver('sem sessão: 401', (await api('/favoritos')).estado === 401);

@@ -14,6 +14,15 @@
    client_secret do Google nem chave .p8 da Apple: o código da Apple nem
    sequer se troca, e por isso não há nada para roubar daqui.
 
+   A APP (desde 30 nov 2026) entra pelo mesmo caminho. No iPhone, a Apple é a
+   nativa: o id_token vem para o identificador da app (APPLE_APP) em vez do do
+   site, e o `sub` é o mesmo, porque é da equipa e não do cliente — a mesma
+   pessoa tem as mesmas praias no site e na app. O Google (e a Apple no
+   Android) abrem no browser do sistema e respondem por POST (form_post): a
+   /entrar/app (Google) ou a /entrar/apple (Apple) devolvem o id_token à app
+   num endereço FIXO, praiometro://conta, quando o `state` começa por «app-».
+   Daí para a frente é igual ao site: a app manda o id_token a /entrar.
+
    O QUE SE GUARDA: o identificador (`sub`) que o Google ou a Apple dão, as
    praias, e as sessões — só o resumo SHA-256 do código, nunca o código. O
    email (e o nome, que só o Google dá) vêm no token e voltam para o
@@ -24,14 +33,20 @@ const FORNECEDORES = {
   google: {
     chaves: 'https://www.googleapis.com/oauth2/v3/certs',
     emissores: ['https://accounts.google.com', 'accounts.google.com'],
-    cliente: (env) => env.GOOGLE_CLIENTE,
+    clientes: (env) => [env.GOOGLE_CLIENTE],
   },
   apple: {
     chaves: 'https://appleid.apple.com/auth/keys',
     emissores: ['https://appleid.apple.com'],
-    cliente: (env) => env.APPLE_CLIENTE,
+    /* O site (Services ID) e a app (o identificador dela, na Apple nativa). */
+    clientes: (env) => [env.APPLE_CLIENTE, env.APPLE_APP],
   },
 };
+
+/* Para onde voltam as entradas da app. Fixo, como o SITE: ninguém consegue
+   usar estas portas para mandar o id_token de alguém para outro lado. */
+const APP = 'praiometro://conta';
+const daApp = (state) => typeof state === 'string' && /^app-[A-Za-z0-9_-]{16,120}$/.test(state);
 
 const LIMITE = 15;                 // as mesmas 15 praias do favoritos.js
 const PRAZO = 365 * 86400;         // uma sessão que ninguém usa há um ano morre
@@ -72,6 +87,7 @@ async function encaminhar(pedido, env, url) {
   const c = url.pathname;
   if (c === '/entrar' && m === 'POST') return entrar(pedido, env, url);
   if (c === '/entrar/apple' && m === 'POST') return regressoDaApple(pedido, env);
+  if (c === '/entrar/app' && m === 'POST') return regressoDoGoogleNaApp(pedido);
   if (c === '/sair' && m === 'POST') return sair(pedido, env);
   if (c === '/favoritos' && m === 'GET') return lerFavoritos(env, await quem(pedido, env));
   if (c === '/favoritos' && m === 'POST') return juntarFavoritos(pedido, env, await quem(pedido, env));
@@ -160,6 +176,22 @@ async function entrar(pedido, env, url) {
    dentro do token, e o código não se troca. O destino é fixo (SITE): ninguém
    consegue usar isto para mandar alguém para outro lado. */
 async function regressoDaApple(pedido, env) {
+  const { volta, state } = await lerRegresso(pedido);
+  /* A app no Android entra com a Apple pelo browser: volta à app, e não ao site. */
+  const destino = daApp(state) ? APP : String(env.SITE || 'https://praiometro.pt/');
+  return paraOndeVolta(destino, volta);
+}
+
+/* O Google na app: o browser do sistema traz o id_token por POST (form_post),
+   e daqui segue para a app no endereço fixo. Só para a app — o site recebe o
+   Google no fragmento, sem passar por aqui. */
+async function regressoDoGoogleNaApp(pedido) {
+  const { volta, state } = await lerRegresso(pedido);
+  if (!daApp(state)) throw new Recusa(400, 'state');
+  return paraOndeVolta(APP, volta);
+}
+
+async function lerRegresso(pedido) {
   const t = await pedido.text();
   if (t.length > CORPO_MAX) throw new Recusa(413, 'grande');
   const f = new URLSearchParams(t);
@@ -168,19 +200,20 @@ async function regressoDaApple(pedido, env) {
     const v = f.get(k);
     if (v && v.length <= 8000) volta.set(k, v);
   }
+  return { volta, state: f.get('state') };
+}
+
+function paraOndeVolta(destino, volta) {
   return new Response(null, {
     status: 303,
-    headers: {
-      Location: String(env.SITE || 'https://praiometro.pt/') + '#' + volta.toString(),
-      'Referrer-Policy': 'no-referrer',
-    },
+    headers: { Location: destino + '#' + volta.toString(), 'Referrer-Policy': 'no-referrer' },
   });
 }
 
 async function verificarIdToken(env, nome, token, nonce, url) {
   const f = FORNECEDORES[nome];
-  const cliente = f.cliente(env);
-  if (!cliente) throw new Recusa(503, 'fornecedor-desligado');
+  const clientes = f.clientes(env).filter(Boolean);
+  if (!clientes.length) throw new Recusa(503, 'fornecedor-desligado');
   const p = token.split('.');
   if (p.length !== 3) throw new Recusa(401, 'token');
   let cab, dec;
@@ -203,7 +236,7 @@ async function verificarIdToken(env, nome, token, nonce, url) {
   const agora = Math.floor(Date.now() / 1000);
   if (!f.emissores.includes(dec.iss)) throw new Recusa(401, 'emissor');
   const aud = Array.isArray(dec.aud) ? dec.aud : [dec.aud];
-  if (!aud.includes(cliente)) throw new Recusa(401, 'destinatario');
+  if (!aud.some((a) => clientes.includes(a))) throw new Recusa(401, 'destinatario');
   if (typeof dec.exp !== 'number' || dec.exp < agora - 30) throw new Recusa(401, 'expirado');
   if (typeof dec.iat === 'number' && dec.iat > agora + 300) throw new Recusa(401, 'futuro');
   if (typeof dec.sub !== 'string' || !dec.sub || dec.sub.length > 255) throw new Recusa(401, 'sub');

@@ -42,6 +42,10 @@
      fez há três semanas é um cartão que se aprende duas vezes. */
   var parteAberta = null;
   var diaEscolhido = 0;
+  /* A praia cujos números estão no ecrã — não a que se pediu por último
+     (essa é a `praiaActual`). É o que distingue uma praia nova de uma segunda
+     resposta para a mesma. */
+  var praiaDesenhada = null;
 
   /* Praias conhecidas para arrancar, para o ecrã inicial não estar vazio.
      Escolhidas por serem conhecidas, não por serem as melhores, e postas por
@@ -557,6 +561,14 @@
          `history.replaceState` a gravar o endereço errado. Isso não se corrige
          sozinho, porque a visita seguinte abre pelo que ficou gravado. */
       if (praiaActual !== praia) return;
+      /* A MESMA PRAIA OUTRA VEZ não é uma pergunta nova. Uma segunda resposta
+         para a praia que já está no ecrã — dois toques no atalho com a rede
+         lenta — voltava ao primeiro dia e fechava a parte que a pessoa tinha
+         acabado de abrir, debaixo do dedo dela. Apanhou-o a bateria nocturna
+         de 29 nov («depois de carregar há 0 painéis abertos»): quando a
+         Open-Meteo demora, a bateria também carrega duas vezes. Os números
+         refrescam-se; o que a pessoa escolheu fica. */
+      var mesma = praiaDesenhada === praia;
       var cons = M.consenso(r[0], MODELOS);
       dias = M.agregar(cons, r[1], praia);
       /* O dia e as suas três partes vêm juntos do modelo, e a nota do dia JÁ É
@@ -564,12 +576,13 @@
          duas fontes para a mesma nota e uma delas ficaria para trás. */
       avaliacoes = dias.map(function (d) { return M.avaliarDia(cons, r[1], praia, d.dia); });
       veredictos = avaliacoes.map(function (a) { return a.v; });
-      diaEscolhido = 0;
+      if (!mesma || diaEscolhido >= dias.length) diaEscolhido = 0;
       /* Praia nova, pergunta nova: o gesto que abriu o painel foi feito sobre
          um cartão que já não está no ecrã. Ao mudar de DIA não se toca — quem
          abriu a manhã está a comparar manhãs, e fechá-la a cada dia obrigava a
          seis toques para ver seis manhãs. */
-      parteAberta = null;
+      if (!mesma) parteAberta = null;
+      praiaDesenhada = praia;
       estado.textContent = '';
       /* Já sabemos a cor de hoje desta praia: a tira de favoritos aproveita-a
          em vez de a voltar a pedir. */
@@ -599,6 +612,9 @@
       doc.title = tituloDe(praia);
     }).catch(function (e) {
       if (praiaActual !== praia) return;
+      /* Uma segunda resposta que falha não apaga a primeira, que chegou bem:
+         os números desta praia já estão no ecrã, e a pessoa está a usá-los. */
+      if (praiaDesenhada === praia && dias.length) { estado.textContent = ''; return; }
       estado.textContent = 'Não conseguimos ir buscar a previsão. Tenta outra vez daqui a pouco.';
       el('vazio').hidden = false;
       /* Sem isto, uma praia que falhasse herdava as partes da anterior — e era
@@ -610,6 +626,7 @@
          linha da previsão guardada também não servia de aviso, porque isto não
          é uma previsão velha desta praia, é a previsão de outra. */
       dias = []; avaliacoes = []; veredictos = []; parteAberta = null;
+      praiaDesenhada = null;
       el('resultado').hidden = true;
       var f = el('v-sem-mar'); if (f) { f.innerHTML = ''; f.removeAttribute('data-k'); }
     });

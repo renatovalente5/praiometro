@@ -2198,6 +2198,34 @@ try:
         erro('mudar de dia devia manter a manhã aberta, e ficou %s' % d['abertos'])
     else: print('  mudar de dia  ✓ mantém a parte aberta')
 
+    # A MESMA PRAIA OUTRA VEZ não desfaz nada. Visto na bateria nocturna de
+    # 29 nov: com a Open-Meteo lenta, o `escolherPraia` carrega outra vez no
+    # atalho; a resposta da 1.ª volta desenhava o cartão, o teste abria a manhã,
+    # e a 2.ª resposta — da MESMA praia — fechava-a e voltava ao primeiro dia
+    # («depois de carregar há 0 painéis abertos»). Acontecia a quem toca duas
+    # vezes com a rede lenta. Prova-se que a 2.ª resposta chegou MESMO: a tira
+    # é reescrita e perde a marca que se lhe pôs — sem isso, um atalho que não
+    # fizesse nada passava aqui por bom.
+    c.js("document.getElementById('dia-0').setAttribute('data-marca', '1');"
+         "document.querySelectorAll('.atalho')[0].click()")
+    t0 = time.time()
+    while time.time() - t0 < 30:
+        r = json.loads(c.js(r"""JSON.stringify({
+          reescrita: !document.querySelector('#dia-0[data-marca]'),
+          estado: document.getElementById('procura-estado').textContent})"""))
+        if r['reescrita'] and not r['estado']: break
+        time.sleep(.25)
+    time.sleep(.3)
+    d=json.loads(c.js(r"""JSON.stringify({
+      reescrita: !document.querySelector('#dia-0[data-marca]'),
+      abertos: [...document.querySelectorAll('.bloco__numeros:not([hidden])')].map(function(x){return x.id;}),
+      dia: (document.querySelector('.dia[aria-selected="true"]')||{}).id || ''})"""))
+    if not d['reescrita']:
+        erro('o segundo toque no atalho não voltou a desenhar o cartão — a prova não mediu nada')
+    elif d['abertos'] != ['nums-manha'] or d['dia'] != 'dia-2':
+        erro('a segunda resposta da mesma praia desfez o que estava escolhido: %s' % d)
+    else: print('  mesma praia   ✓ a 2.ª resposta refresca os números e mantém o dia e a parte')
+
     # CARREGAR NUMA CABEÇA NÃO MEXE O ECRÃ. Houve aqui um window.scrollBy a
     # compensar a diferença de altura, para o bloco tocado ficar no mesmo
     # píxel: com a manhã aberta, tocar na tarde dava scrollY −248 no telemóvel

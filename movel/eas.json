@@ -1,0 +1,25 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "base": {
+      "node": "22.15.1"
+    },
+    "simulador": {
+      "extends": "base",
+      "ios": {
+        "simulator": true
+      },
+      "distribution": "internal"
+    },
+    "producao": {
+      "extends": "base",
+      "autoIncrement": true,
+      "android": {
+        "buildType": "app-bundle"
+      }
+    }
+  }
+}

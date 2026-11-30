@@ -136,6 +136,12 @@ export default function Hoje() {
           <LinhaPraia key={idDe(p)} p={p} v={ver.get(idDe(p))} carregando={aCarregar && !ver.get(idDe(p))} ultima={i === inicio.length - 1} />
         ))}
       </Grupo>
+
+      {/* A política de privacidade tem de se alcançar de dentro da app (regra 5.1.1 da Apple). */}
+      <Pressable onPress={() => Linking.openURL('https://praiometro.pt/privacidade')} accessibilityRole="link" hitSlop={10}
+        style={({ pressed }) => [s.rodape, pressed && { opacity: 0.6 }]}>
+        <T tamanho={13} cor={t.tinta3}>Privacidade</T>
+      </Pressable>
     </ScrollView>
   );
 }
@@ -147,4 +153,5 @@ const s = StyleSheet.create({
   pedir: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: RAIO.grupo, padding: 16 },
   alfinete: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   botao: { paddingHorizontal: 18, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  rodape: { alignSelf: 'center', marginTop: 28, paddingVertical: 6 },
 });

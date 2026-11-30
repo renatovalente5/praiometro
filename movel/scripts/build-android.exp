@@ -1,0 +1,19 @@
+#!/usr/bin/expect -f
+# A build de LOJA do Android (AAB) no EAS — este Mac não tem o Android SDK. Na 1.ª vez o EAS cria a chave de assinatura
+# (keystore) e guarda-a no expo.dev; depois o Google Play guarda a chave da app («Assinatura de apps do Google Play»), e
+# esta passa a ser só a de carregamento. Outra pergunta qualquer pára com o código 3. Com --no-wait, a build fica na fila
+# do EAS e o AAB descarrega-se depois (eas build:list --json → artifacts.buildUrl).
+# Uso: /usr/bin/expect -f movel/scripts/build-android.exp [registo]
+set timeout 600
+match_max 200000
+log_file -noappend [expr {[llength $argv] ? [lindex $argv 0] : "/private/tmp/praiometro-build/build-android.log"}]
+cd [file dirname [file dirname [file normalize [info script]]]]
+spawn npx -y eas-cli@latest build --platform android --profile producao --no-wait
+expect {
+  -re {Generate a new Android Keystore\?[^\n]*\((Y/n|y/N)\)} { send "y\r"; exp_continue }
+  -re {\((Y/n|y/N)\)} { puts "\n<<PERGUNTA DESCONHECIDA>>"; exit 3 }
+  timeout { puts "\n<<TEMPO ESGOTADO>>"; exit 5 }
+  eof
+}
+catch wait r
+exit [lindex $r 3]

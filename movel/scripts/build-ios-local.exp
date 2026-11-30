@@ -1,0 +1,35 @@
+#!/usr/bin/expect -f
+# A build de LOJA do iPhone feita NESTE Mac (eas build --local), em modo interactivo para o EAS criar as credenciais da
+# 1.ª vez: reutiliza o certificado de distribuição da equipa e gera o perfil da app. Outra pergunta qualquer pára com o
+# código 3. A chave da API da App Store Connect é a da equipa (~/Chaves/carimbo/apple/, a mesma do Carimbo, do Nuno's
+# Lab e da NotifyClub). EXPO_NO_CAPABILITY_SYNC: o EAS NÃO mexe nas capacidades do App ID pt.praiometro.app — tem o
+# «Sign In with Apple», que é o App ID principal do Services ID do site (a sincronização queria desligá-lo).
+# Precisa do cocoapods e do fastlane (brew), de LANG=en_US.UTF-8 e de ~10 GB livres. Cada tentativa gasta um número de
+# build (autoIncrement remoto). O .ipa sai em <pasta>/artefactos.
+# Uso: /usr/bin/expect -f movel/scripts/build-ios-local.exp [pasta] [registo]
+set timeout 2400
+match_max 200000
+set pasta [expr {[llength $argv] > 0 ? [lindex $argv 0] : "/private/tmp/praiometro-build"}]
+log_file -noappend [expr {[llength $argv] > 1 ? [lindex $argv 1] : "$pasta/build-ios.log"}]
+file mkdir "$pasta/artefactos"
+set env(LANG) en_US.UTF-8
+set env(EAS_LOCAL_BUILD_WORKINGDIR) "$pasta/trabalho"
+set env(EAS_LOCAL_BUILD_ARTIFACTS_DIR) "$pasta/artefactos"
+set env(EXPO_ASC_API_KEY_PATH) "$env(HOME)/Chaves/carimbo/apple/AuthKey_NR4TWZ62N3.p8"
+set env(EXPO_ASC_KEY_ID) NR4TWZ62N3
+set env(EXPO_ASC_ISSUER_ID) 0a4294a8-7949-4c9e-b887-0072fec56c9e
+set env(EXPO_APPLE_TEAM_ID) 6M2QCLR98V
+set env(EXPO_APPLE_TEAM_TYPE) INDIVIDUAL
+set env(EXPO_NO_CAPABILITY_SYNC) 1
+cd [file dirname [file dirname [file normalize [info script]]]]
+spawn caffeinate -i npx -y eas-cli@latest build --local --platform ios --profile producao
+expect {
+  -re {Reuse this distribution certificate\?.*?\((Y/n|y/N)\)} { send "y\r"; exp_continue }
+  -re {Generate a new Apple Provisioning Profile\?[^\n]*\((Y/n|y/N)\)} { send "y\r"; exp_continue }
+  -re {log in to your Apple account\?[^\n]*\((Y/n|y/N)\)} { send "y\r"; exp_continue }
+  -re {\((Y/n|y/N)\)} { puts "\n<<PERGUNTA DESCONHECIDA>>"; exit 3 }
+  timeout { puts "\n<<TEMPO ESGOTADO>>"; exit 5 }
+  eof
+}
+catch wait r
+exit [lindex $r 3]

@@ -132,7 +132,9 @@ export default function EcraPraia() {
           <Pressable onPress={() => Linking.openURL('https://praiometro.pt/metodologia/')} accessibilityRole="link" style={{ marginTop: 16 }}>
             <T peso="semibold" tamanho={15} cor={t.tinta}>Como é que isto decide?</T>
           </Pressable>
-          <T tamanho={12} cor={t.tinta3} style={{ marginTop: 18 }}>Previsão da Open-Meteo, com dados marinhos do DWD.</T>
+          <T tamanho={12} cor={t.tinta3} style={{ marginTop: 18 }}>
+            Previsão da Open-Meteo, com dados marinhos do DWD. Praias do OpenStreetMap e da Agência Portuguesa do Ambiente.
+          </T>
         </>
       )}
     </ScrollView>

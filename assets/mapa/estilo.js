@@ -48,7 +48,8 @@
   var DE_PERTO = 11.6;   /* a partir daqui a pastilha leva o nome da praia */
 
   /* `o`: { escuro, mosaicos (endereço com a barra do fim), espanha (endereço
-     ou GeoJSON), letra: { forte, media }, glyphs (só na app) } */
+     ou GeoJSON), letra: { forte, media } } e, só na app, glyphs, sprite (as
+     letras e as pastilhas em ficheiro) e praias (o GeoJSON com que abre) */
   function estilo(o) {
     var t = o.escuro ? TEMAS.escuro : TEMAS.claro, L = o.letra;
     var tipo = function () { return ['==', ['geometry-type'], 'Polygon']; };
@@ -61,7 +62,7 @@
         cidades: { type: 'geojson', data: { type: 'FeatureCollection', features: CIDADES.map(function (c) {
           return { type: 'Feature', properties: { nome: c[0], lado: c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
         }) } },
-        praias: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
+        praias: { type: 'geojson', data: o.praias || { type: 'FeatureCollection', features: [] } }
       },
       layers: [
         { id: 'mar', type: 'background', paint: { 'background-color': t.mar } }
@@ -133,6 +134,7 @@
       ])
     };
     if (o.glyphs) s.glyphs = o.glyphs;
+    if (o.sprite) s.sprite = o.sprite;
     /* Sem nomes em Espanha: os sítios dos mosaicos não dizem o país. */
     if (o.espanha && typeof o.espanha === 'object') {
       s.layers.forEach(function (c) { if (c.id === 'nomes') c.filter = ['all', c.filter, ['!', ['within', o.espanha]]]; });

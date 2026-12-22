@@ -58,3 +58,17 @@ for (const par of pares) {
   }
 }
 ```
+
+## As pastilhas do mapa da app
+
+No site a pastilha da nota é desenhada em canvas (`pastilha()`, no `assets/js/mapa.js`). O motor nativo não tem canvas e
+pede-as num «sprite»: `/assets/mapa/pastilhas/{claro,escuro}[@2x].{png,json}`. São as mesmas, a 3x, com os mesmos sítios
+por onde esticam (`stretchX`, `stretchY`, `content`), para o nome da praia caber lá dentro sem deformar as pontas. O `@2x`
+e o nome simples são o mesmo ficheiro (o motor escolhe pelo ecrã, e o `pixelRatio` do JSON diz que é a 3x). Só se refazem
+se mudar a forma da pastilha ou uma cor dos `TEMAS` do `estilo.js`:
+
+```bash
+node _build/pastilhas.mjs
+```
+
+Precisa do Playwright (`PLAYWRIGHT` com a pasta de um projeto que o tenha, se este não tiver).

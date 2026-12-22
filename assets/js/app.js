@@ -385,6 +385,17 @@
       '<span class="sugestao__meta">' + (c.repetido ? esc(c.regiao) + ' · ' : '') + plural(c.praias.length, 'praia', 'praias') + '</span>' + LUGAR + '</li>';
   }
   /* `arr`: praias e concelhos, pela ordem em que se mostram. */
+  /* O TECLADO DO TELEMÓVEL TAPA A PÁGINA SEM A ENCOLHER, e as últimas sugestões ficavam
+     por baixo dele. `--cabe` é o que se vê do topo da lista até ao fundo. Com a página
+     arrastada, só o `pageTop` quer dizer o mesmo no Safari e no Chrome. */
+  var janela = window.visualViewport;
+  function caber() {
+    if (janela && !lista.hidden) {
+      lista.style.setProperty('--cabe', Math.round(janela.pageTop + janela.height - scrollY - lista.getBoundingClientRect().top) + 'px');
+    }
+  }
+  if (janela) ['resize', 'scroll'].forEach(function (e) { janela.addEventListener(e, caber); });
+
   function mostrarSugestoes(arr, titulo) {
     if (!arr.length) { esconderSugestoes(); return; }
     lista.innerHTML =
@@ -392,6 +403,7 @@
       arr.map(function (x, i) { return x.praias ? linhaDeConcelho(x, i) : linhaDePraia(x, i); }).join('');
     lista.hidden = false;
     lista.scrollTop = 0;
+    caber();
     caixa.setAttribute('aria-expanded', 'true');
     desmarcar();
   }
@@ -1048,12 +1060,13 @@
     porTopoDoMapa();
     esbocar();
   }
+  /* Conta-se do topo do mapa, e não do ecrã: com o teclado do iPhone aberto a página
+     sobe por baixo dele, e quem escolhia uma praia ficava sem os botões do mapa. */
+  function fundoDosDias() { return Math.round(el('dias').getBoundingClientRect().bottom - el('mapa').getBoundingClientRect().top); }
   /* Os botões pousados no mapa ficam logo abaixo dos dias, e uma frase na linha de
      estado empurra-os para baixo. */
   function porTopoDoMapa() {
-    if (TELEMOVEL.matches && vista() === 'mapa') {
-      el('mapa').style.setProperty('--mapa-topo', Math.round(el('dias').getBoundingClientRect().bottom) + 12 + 'px');
-    }
+    if (TELEMOVEL.matches && vista() === 'mapa') el('mapa').style.setProperty('--mapa-topo', fundoDosDias() + 12 + 'px');
   }
   if (window.MutationObserver) new MutationObserver(porTopoDoMapa).observe(estado, { childList: true });
 
@@ -2025,7 +2038,7 @@
     var alvo = el('mapa-tela'), W = alvo.clientWidth, H = alvo.clientHeight, tel = TELEMOVEL.matches, m;
     if (tel) {
       /* Em cima cabe o nome de uma praia do Minho, que fica por cima do ponto dela. */
-      m = { top: (Math.round(el('dias').getBoundingClientRect().bottom) || 130) + 36, right: 10, bottom: 92, left: 10 };
+      m = { top: (fundoDosDias() || 130) + 36, right: 10, bottom: 92, left: 10 };
       /* Telemóvel deitado: não há altura para dar, e o mapa fica à direita da cápsula. */
       if (DEITADO.matches) {
         m.bottom = 16; m.left = Math.round(el('capsula').getBoundingClientRect().right) + 8;

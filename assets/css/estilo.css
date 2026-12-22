@@ -201,7 +201,10 @@ a { color: inherit; }
   padding: .5rem 1.05rem; min-height: 44px;
 }
 .conta__entrar > summary::-webkit-details-marker { display: none; }
-.conta__entrar > summary:hover, .conta__entrar[open] > summary { background: var(--carta-2); }
+/* Só onde há rato: num telemóvel o `:hover` fica colado ao último sítio tocado, e a
+   linha parecia escolhida. Vale para todos os deste ficheiro. */
+@media (hover: hover) { .conta__entrar > summary:hover { background: var(--carta-2); } }
+.conta__entrar[open] > summary { background: var(--carta-2); }
 .conta__entrar .conta__corpo { width: min(18.5rem, calc(100vw - 2 * var(--gutter))); gap: .6rem; }
 /* Os dois botões seguem as regras de cada marca — a Apple a preto (branco no
    escuro), o Google em branco com o «G» de quatro cores — com a mesma altura,
@@ -242,9 +245,9 @@ a { color: inherit; }
   padding: .6rem .8rem; border-radius: 14px; min-height: 44px;
   background: var(--carta-2); border: 1px solid transparent; color: var(--tinta);
 }
-.conta__botao:hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); }
+@media (hover: hover) { .conta__botao:hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); } }
 .painel__bloco .conta__botao { background: var(--carta); }   /* dentro de uma caixa, para se ver que é um botão */
-.painel__bloco .conta__botao:hover { background: color-mix(in oklab, var(--carta) 92%, var(--tinta)); }
+@media (hover: hover) { .painel__bloco .conta__botao:hover { background: color-mix(in oklab, var(--carta) 92%, var(--tinta)); } }
 .conta__botao--perigo { color: #a5281f; }
 @media (prefers-color-scheme: dark) { .conta__botao--perigo { color: #ff9b91; } }
 .conta__botao[disabled] { opacity: .6; cursor: default; }
@@ -325,14 +328,14 @@ a { color: inherit; }
   color: var(--tinta-3); cursor: pointer; display: grid; place-items: center;
 }
 .procura__limpar svg { width: 20px; height: 20px; }
-.procura__limpar:hover { color: var(--tinta); }
+@media (hover: hover) { .procura__limpar:hover { color: var(--tinta); } }
 .procura__perto {
   flex: none; width: 44px; height: 44px; border-radius: 50%; border: 0; cursor: pointer;
   background: var(--marca); color: var(--carta); display: grid; place-items: center;
   transition: transform var(--t), filter var(--t);
 }
 .procura__perto svg { width: 21px; height: 21px; }
-.procura__perto:hover { filter: brightness(1.12); }
+@media (hover: hover) { .procura__perto:hover { filter: brightness(1.12); } }
 .procura__perto:active { transform: scale(.94); }
 .procura__perto[aria-busy="true"] { animation: pulsa 1s infinite; }
 @keyframes pulsa { 50% { opacity: .5; } }
@@ -341,9 +344,12 @@ a { color: inherit; }
   position: absolute; left: var(--gutter); right: var(--gutter); z-index: 30;
   margin-top: .5rem; background: var(--carta);
   border-radius: var(--raio-g); box-shadow: var(--sombra-alta);
-  max-height: min(62vh, 30rem); overflow-y: auto; overscroll-behavior: contain;
+  --folga: .5rem; max-height: max(9.5rem, min(62vh, 30rem, var(--cabe, 100vh) - var(--folga)));
+  overflow-y: auto; overscroll-behavior: contain;
   padding: .4rem;
 }
+/* No iPhone, o Safari ainda pousa uma barra dele por cima do teclado. */
+@supports (-webkit-touch-callout: none) { .sugestoes { --folga: 4.2rem; } }
 /* Fundo EXPLÍCITO em cada sugestão, e não transparente: o contorno da marcada
    mede-se contra o fundo da vizinha (WCAG 1.4.11, 3:1), e um fundo transparente
    não tem cor nenhuma para comparar. */
@@ -352,10 +358,10 @@ a { color: inherit; }
   width: 100%; min-height: 56px; padding: .5rem .8rem; cursor: pointer; border-radius: 16px;
   background: var(--carta); text-align: left;
 }
-.sugestao:hover { background: var(--carta-2); }
+@media (hover: hover) { .sugestao:hover { background: var(--carta-2); } }
 .sugestao[aria-selected="true"] { background: var(--carta-2); outline: 2px solid var(--marca); outline-offset: -2px; }
 .sugestao--titulo { min-height: 0; cursor: default; padding: .55rem .8rem .25rem; }
-.sugestao--titulo:hover { background: none; }
+@media (hover: hover) { .sugestao--titulo:hover { background: none; } }
 .sugestao--titulo .sugestao__meta { font-size: .88rem; font-weight: 700; color: var(--tinta-2); }
 .sugestao__nome { grid-column: 1; font-weight: 700; line-height: 1.25; }
 .sugestao__meta { grid-column: 1; font-size: .88rem; color: var(--tinta-3); line-height: 1.3; }
@@ -389,7 +395,7 @@ a { color: inherit; }
   transition: background var(--t), color var(--t);
 }
 .fav .pas { font-size: .92rem; }
-.fav:hover { background: var(--carta-2); }
+@media (hover: hover) { .fav:hover { background: var(--carta-2); } }
 .fav[aria-current="true"] { background: var(--marca); color: var(--carta); }
 .favoritos__aviso { margin: .5rem var(--gutter) 0; font-size: .9rem; color: var(--amarelo); font-weight: 600; }
 
@@ -439,7 +445,7 @@ a { color: inherit; }
 .fechar svg { width: 19px; height: 19px; }
 .fechar { display: none; }
 .estrela__texto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.estrela:hover, .fechar:hover { color: var(--tinta); }
+@media (hover: hover) { .estrela:hover, .fechar:hover { color: var(--tinta); } }
 .estrela[aria-pressed="true"] { color: #b87400; }
 .estrela[aria-pressed="true"] svg { fill: currentColor; }
 @media (prefers-color-scheme: dark) { .estrela[aria-pressed="true"] { color: var(--sol); } }
@@ -574,7 +580,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   background: var(--carta-2); color: var(--tinta); border-radius: 999px; font-weight: 700; text-decoration: none;
 }
 .caminho svg { width: 20px; height: 20px; }
-.caminho:hover { filter: brightness(.97); }
+@media (hover: hover) { .caminho:hover { filter: brightness(.97); } }
 .aviso-bandeiras { margin-top: .9rem; font-size: .9rem; color: var(--tinta-2); line-height: 1.45; text-align: center; text-wrap: balance; }
 
 /* ==================================================== SEM PRAIA ABERTA ==== */
@@ -589,7 +595,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   width: 100%; min-height: 62px; padding: .5rem .55rem; border: 0; border-radius: 18px;
   background: none; text-align: left; cursor: pointer; font: inherit; color: var(--tinta);
 }
-.melhor:hover { background: var(--carta-2); }
+@media (hover: hover) { .melhor:hover { background: var(--carta-2); } }
 .melhor__nome { grid-column: 1; font-weight: 700; font-size: 1.05rem; line-height: 1.25; }
 .melhor__onde { grid-column: 1; font-size: .92rem; color: var(--tinta-2); line-height: 1.3; }
 .melhor .pas { grid-column: 2; grid-row: 1 / span 2; font-size: 1.06rem; }
@@ -645,13 +651,13 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 .dois__um[aria-checked="true"] { background: var(--marca); color: var(--carta); }
 .grande__zoom { position: absolute; z-index: 2; right: 14px; bottom: 40px; display: none; border-radius: 999px; padding: 2px; }
 .grande__zoom button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 999px; background: none; cursor: pointer; color: var(--tinta); }
-.grande__zoom button:hover { background: var(--carta-2); }
+@media (hover: hover) { .grande__zoom button:hover { background: var(--carta-2); } }
 .grande__zoom svg { width: 20px; height: 20px; }
 .grande__fonte {
   position: absolute; z-index: 2; right: 14px; bottom: 10px; font-size: .75rem; font-weight: 500; line-height: 1.4;
   color: var(--tinta-2); text-decoration: none; text-shadow: 0 0 3px var(--mar-mapa), 0 0 3px var(--mar-mapa);
 }
-.grande__fonte:hover { text-decoration: underline; }
+@media (hover: hover) { .grande__fonte:hover { text-decoration: underline; } }
 .grande__estado { position: absolute; z-index: 2; left: 50%; bottom: 44px; transform: translateX(-50%); padding: .55rem 1.1rem; border-radius: 999px; font-weight: 600; font-size: .95rem; white-space: nowrap; }
 
 /* As ilhas ao lado do continente, como nos mapas de Portugal: cada uma é um
@@ -699,13 +705,15 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   font-size: .95rem; font-weight: 600; color: var(--tinta-2);
   text-decoration: none; display: inline-block; padding: .35rem 0;
 }
-.rodape__nav a:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--tinta); }
+@media (hover: hover) { .rodape__nav a:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--tinta); } }
 .rodape__fontes { font-size: .82rem; color: var(--tinta-3); line-height: 1.6; }
 .rodape__fontes a { color: inherit; }
 
 /* ===================================================== O TELEMÓVEL, NO MAPA ==== */
 @media (max-width: 999.98px) {
-  .lado > main { min-height: calc(100svh - 4rem); }   /* o rodapé começa abaixo da dobra: a cápsula não lhe fica por cima */
+  /* O rodapé começa abaixo da dobra: a cápsula não lhe fica por cima. `lvh`, e não `svh`:
+     no iPhone vê-se a página por baixo da barra do Safari, e as ligações espreitavam lá. */
+  .lado > main { min-height: calc(100lvh - 2rem); }
   body[data-vista="mapa"] { overflow: hidden; }
   body[data-vista="mapa"] .grande { display: block; position: fixed; inset: 0; z-index: 1; }
   body[data-vista="mapa"] :is(.topo, .favoritos, .resultado, .vazio, .rodape) { display: none; }
@@ -717,6 +725,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   body[data-vista="mapa"] .procura__estado:empty { display: none; }
   body[data-vista="mapa"] .dias { position: relative; z-index: 3; margin-top: .55rem; }
   body[data-vista="mapa"] :is(.procura__caixa, .dias) { box-shadow: var(--sombra-mapa); }
+  body[data-vista="mapa"] .procura__caixa:focus-within { box-shadow: 0 0 0 2px var(--marca), var(--sombra-mapa); }
   .grande__topo { top: var(--mapa-topo, 140px); left: var(--gutter); }
   .grande__fonte { right: auto; left: var(--gutter); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); font-size: .7rem; }
   .grande__estado { bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }

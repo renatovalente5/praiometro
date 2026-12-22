@@ -1969,6 +1969,65 @@ def _():
         fechar(c)
 
 
+# O TECLADO DO TELEMÓVEL tapa a página sem a encolher. No Safari do iPhone, com ele aberto,
+# a página ainda se arrasta por baixo (sobe tudo, até o que é fixo) e volta ao sítio quando
+# ele fecha. Viu-se no simulador a 22 dez 2026: as últimas sugestões ficavam por baixo do
+# teclado, e a praia escolhida com a página subida ia parar 160 px acima do lugar dela.
+# Aqui não há teclado: diz-se à página que só se vê uma parte, e sobe-se a página à mão.
+@seccao('6b-teclado', 'a procura com o teclado aberto')
+def _():
+    falso = """(function(v){ v.tapado = 0; v.scale = 1; v.offsetTop = 0;
+      Object.defineProperty(v, 'height', {get: function(){ return innerHeight - v.tapado; }});
+      Object.defineProperty(v, 'pageTop', {get: function(){ return scrollY; }});
+      Object.defineProperty(window, 'visualViewport', {value: v, configurable: true}); })(new EventTarget());"""
+    for alt, tapado in ((844, 360), (549, 245)):
+        c = novo(390, alt, webgl=True, antes=falso, pagina='/mapa/')
+        mapa_pronto(c)
+        for onde in ('Mapa', 'Início'):
+            escrever(c, 'por')
+            esperar(c, "document.querySelectorAll('#sugestoes .sugestao').length === 8", 5)
+            c.js("visualViewport.tapado = %d; visualViewport.dispatchEvent(new Event('resize'))" % tapado)
+            fundo, topo, ultima, cabem = c.js("""(function(l){ l.scrollTop = 0; var r = l.getBoundingClientRect(), s = [].slice.call(l.children);
+              var c = s.filter(function(x){ return x.getBoundingClientRect().bottom <= r.bottom; }).length; l.scrollTop = 9999;
+              return [r.bottom, r.top, s[s.length - 1].getBoundingClientRect().bottom, c]; })(document.getElementById('sugestoes'))""")
+            ver(fundo <= alt - tapado and ultima <= alt - tapado and cabem >= 2, '%s, com %d px à vista: a lista acaba antes do teclado (%d sugestões) e chega-se à última' % (onde, alt - tapado, cabem),
+                '%s, com %d px à vista: a lista vai de %d a %d, a última acaba em %d, e cabem %d' % (onde, alt - tapado, topo, fundo, ultima, cabem))
+            c.js("visualViewport.tapado = 0; visualViewport.dispatchEvent(new Event('resize'))")
+            escrever(c, '')
+            if onde == 'Mapa':
+                clicar(c, '.capsula [data-vista=inicio]')
+                esperar(c, "document.body.dataset.vista === 'inicio'", 5)
+        clicar(c, '.capsula [data-vista=mapa]')
+        mapa_parado(c)
+        p, y = next(q for q in PRAIAS if q['n'] == 'Praia da Rocha' and q['c'] == 'Portimão'), []
+        for subida in (0, 246):
+            escrever(c, p['n'])
+            esperar(c, "document.querySelector('#sugestoes [data-i=\"%d\"]')" % p['i'], 5)
+            c.js("document.documentElement.style.transform = 'translateY(-%dpx)'" % subida)
+            c.js("document.querySelector('#sugestoes [data-i=\"%d\"]').click()" % p['i'])
+            mapa_parado(c)
+            y.append(round(c.js('__mapa.mapa.project(%s).y' % json.dumps([p['lo'], p['la']]))))
+            c.js("document.documentElement.style.transform = ''")
+            clicar(c, '#mapa-voltar')
+            mapa_parado(c)
+        ver(abs(y[0] - y[1]) <= 2, '%d px: com a página subida pelo teclado, a praia vai para o mesmo sítio (%d)' % (alt, y[0]),
+            '%d px: a praia fica a %d px do topo do mapa, e com a página subida pelo teclado a %d' % (alt, y[0], y[1]))
+        fechar(c)
+    # Num telemóvel, o `:hover` fica colado ao último sítio tocado: a linha por onde se
+    # arrastou a lista parecia escolhida.
+    c = novo(1280, 480)
+    soltos = c.js("""(function(m){ [].forEach.call(document.styleSheets, function(f){ (function anda(rs, rato){ [].forEach.call(rs, function(r){
+      if (!rato && /:hover/.test(r.selectorText || '')) m.push(r.selectorText);
+      if (r.cssRules) anda(r.cssRules, rato || /hover: ?hover/.test(r.conditionText || '')); }); })(f.cssRules, false); }); return m; })([])""")
+    ver(not soltos, 'as cores de passar o rato são só para quem tem rato', 'estes ficam pintados depois de um toque: %s' % soltos)
+    # E numa janela baixa do computador, a lista também não passa do fundo.
+    escrever(c, 'por')
+    esperar(c, "document.querySelectorAll('#sugestoes .sugestao').length === 8", 5)
+    b = c.js("document.getElementById('sugestoes').getBoundingClientRect().bottom")
+    ver(b <= 480, 'numa janela de 480 px a lista acaba dentro dela (%d)' % b, 'numa janela de 480 px a lista vai até %d' % b)
+    fechar(c)
+
+
 # COM POUCA REDE. Enquanto o motor do mapa não chega vê-se o contorno do país, no sítio
 # onde o mapa o vai pôr; com o motor e sem os mosaicos, o mapa abre à mesma. Aqui o
 # servidor fica com os pedidos na mão. SEM REDE fica o desenho, até ela voltar.

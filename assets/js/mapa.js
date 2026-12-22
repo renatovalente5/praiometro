@@ -162,21 +162,36 @@
         if (deToque) b.addEventListener('click', function (ev) { ev.stopPropagation(); if (o.aoAbrir) o.aoAbrir(i); });
         a = etiquetas[qual] = { i: i, b: b, dx: 0, marca: new ML.Marker({ element: b, anchor: 'bottom', offset: [0, -9], subpixelPositioning: true })
           .setLngLat([p.lo, p.la]).addTo(mapa) };
-        a.w = b.offsetWidth; a.h = b.offsetHeight;
+        a.w = a.inteira = b.offsetWidth; a.h = b.offsetHeight;
         encostar(a);
+      }
+      /* Num telemóvel estreito, ao lado das caixas das ilhas, um nome comprido não
+         cabe: fica o nome curto («Ilha de Tavira»), e só depois as reticências. */
+      function apertar(a, cabe) {
+        var nome = a.b.firstChild, inteiro = o.praias[a.i].n;
+        a.cabe = cabe;
+        a.b.style.maxWidth = '';
+        nome.textContent = inteiro;
+        a.w = a.inteira;
+        if (a.w <= cabe) return;
+        if (o.curto) { nome.textContent = o.curto(inteiro); a.w = a.b.offsetWidth; }
+        if (a.w > cabe) { a.w = cabe; a.b.style.maxWidth = cabe + 'px'; }
       }
       /* Uma praia ao canto não pode ter o nome cortado pela borda do mapa, nem por
          baixo das caixas das ilhas: a etiqueta chega-se para o lado e a ponta fica
          onde está a praia. */
       function encostar(a) {
-        var p = o.praias[a.i], q = mapa.project([p.lo, p.la]), meia = a.w / 2, baixo = q.y - 9, cima = baixo - a.h;
+        var p = o.praias[a.i], q = mapa.project([p.lo, p.la]), baixo = q.y - 9, cima = baixo - a.h;
         var esq = 8, dir = mapa.getContainer().clientWidth - 8;
         (o.tapado ? o.tapado() : []).forEach(function (r) {
           if (q.x > r.left && baixo > r.top && cima < r.bottom) esq = Math.max(esq, r.right + 8);
         });
+        var cabe = Math.max(120, Math.floor(dir - esq)), antes = a.w;
+        if (cabe !== a.cabe) apertar(a, cabe);
+        var meia = a.w / 2;
         var dx = q.x - meia < esq ? esq - (q.x - meia) : q.x + meia > dir ? dir - (q.x + meia) : 0;
         dx = Math.round(Math.max(24 - meia, Math.min(meia - 24, dx)));
-        if (dx === a.dx) return;
+        if (dx === a.dx && a.w === antes) return;
         a.dx = dx;
         a.marca.setOffset([dx, -9]);
         a.b.style.setProperty('--ponta', -dx + 'px');
@@ -211,13 +226,21 @@
         var c = mapa.getCenter();
         return c.lng < -20.5 ? 'acores' : c.lng < -13 ? 'madeira' : 'continente';
       }
+      /* Essa zona cabe inteira no ecrã? Os Açores e a Madeira têm tamanhos muito
+         diferentes, e por isso não se pergunta pelo zoom. */
+      function inteira(z) {
+        var b = mapa.getBounds(), v = E.VISTAS[z], x = (v[1][0] - v[0][0]) * .06, y = (v[1][1] - v[0][1]) * .06;
+        return b.getWest() < v[0][0] + x && b.getEast() > v[1][0] - x && b.getSouth() < v[0][1] + y && b.getNorth() > v[1][1] - y;
+      }
       var quieto = null;
       function avisar() {
         clearTimeout(quieto);
         quieto = setTimeout(function () { if (o.aoMexer) o.aoMexer({ casa: emCasa(), zona: zona(), zoom: mapa.getZoom() }); }, 60);
       }
       mapa.on('moveend', avisar);
-      var eraCasa = null;
+      /* Abre-se com o país à vista, e quem está de fora já o sabe: dizer-lho no
+         primeiro movimento escondia o «‹ Portugal» acabado de aparecer. */
+      var eraCasa = !o.centro;
       mapa.on('move', function () {
         var c = emCasa();
         if (c !== eraCasa) { eraCasa = c; if (o.aoSair) o.aoSair(c); }
@@ -244,6 +267,7 @@
         naVista: naVista,
         visiveis: visiveis,
         zona: zona,
+        inteira: inteira,
         emCasa: emCasa,
         irPara: function (i, z) {
           var p = o.praias[i];

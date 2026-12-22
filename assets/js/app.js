@@ -223,7 +223,7 @@
     carregarNotas().then(function (a) {
       ficheiro = a;
       aEsperaDoFicheiro = false;
-      if (a && !praiaActual) estado.textContent = '';
+      if (a) chegaram();
       if (praiaActual && praiaDesenhada !== praiaActual) adiantar(praiaActual);
       desenharDias();
       desenharMapaEListas();
@@ -244,14 +244,20 @@
       try { localStorage.setItem('pm:notas', JSON.stringify(x[0])); } catch (e) { }
       ficheiroGuardado = false;
       return x[1];
-    }).catch(function () {
-      if (navigator.onLine !== false) return null;
-      try {
-        var a = N.abrir(JSON.parse(localStorage.getItem('pm:notas') || 'null'), PRAIAS);
-        ficheiroGuardado = !!a;
-        return a;
-      } catch (e) { return null; }
-    });
+    }).catch(function () { return navigator.onLine === false ? daCopia() : null; });
+  }
+  function daCopia() {
+    try {
+      var a = N.abrir(JSON.parse(localStorage.getItem('pm:notas') || 'null'), PRAIAS);
+      ficheiroGuardado = !!a;
+      return a;
+    } catch (e) { return null; }
+  }
+  /* Com uma barra de rede o telemóvel diz-se «ligado» e nada chega. Só depois de
+     falhar também o que se pede agora é que serve a cópia. */
+  function usarCopia() {
+    if (!ficheiro) ficheiro = daCopia();
+    return !!ficheiro && ficheiroGuardado;
   }
 
   /* ------------------------------------------------------------ procura */
@@ -260,6 +266,20 @@
   var lista = el('sugestoes');
   var estado = el('procura-estado');
   var marcado = -1;
+
+  /* O QUE A LINHA DE ESTADO DIZ quando ninguém tem mais nada a dizer: nada. Ou, se
+     as notas vêm da cópia deste aparelho, de que horas são: uma previsão velha
+     nunca se mostra sem o dizer. Com uma praia aberta di-lo o cartão. */
+  var A_VER = 'A ver como está…', calado = '';
+  function calar() {
+    var copia = ficheiro && ficheiroGuardado && (!praiaActual || (TELEMOVEL.matches && vista() === 'mapa'));
+    calado = copia ? semRede(ficheiro.em) : '';
+    estado.textContent = calado;
+  }
+  /* Chegaram notas: «A ver como está…» já não é verdade. Outra frase que lá esteja fica. */
+  function chegaram() {
+    if (estado.textContent === A_VER || estado.textContent === calado) calar();
+  }
 
   /* Pontua cada praia contra o que foi escrito. Começar pelo nome vale mais do
      que aparecer a meio: quem escreve «carca» quer Carcavelos, não «Praia do
@@ -398,7 +418,7 @@
   function limparProcura() {
     caixa.value = '';
     el('limpar').hidden = true;
-    estado.textContent = '';
+    calar();
     esconderSugestoes();
   }
 
@@ -427,7 +447,7 @@
   caixa.addEventListener('click', function () { if (!caixa.value && lista.hidden) mostrarRecentes(); });
   caixa.addEventListener('input', function () {
     el('limpar').hidden = !caixa.value;
-    if (!caixa.value.trim()) { estado.textContent = ''; esconderSugestoes(); mostrarRecentes(); return; }
+    if (!caixa.value.trim()) { calar(); esconderSugestoes(); mostrarRecentes(); return; }
     var r = procurar(caixa.value), terras = concelhosDe(caixa.value);
     /* Quem escreve um concelho quer as praias DELE: primeiro as que têm a palavra
        no nome, depois as melhores do dia, e só então as de fora que calham a
@@ -450,7 +470,7 @@
       esconderSugestoes();
       estado.textContent = 'Não encontrei essa praia.';
     } else {
-      estado.textContent = '';
+      calar();
       mostrarSugestoes(r);
     }
   });
@@ -487,6 +507,9 @@
       e.preventDefault();
       escolherSugestao(opcoes[marcado] || opcoes[0]);
     } else if (e.key === 'Escape') {
+      /* Numa caixa de procura o browser apaga o que se escreveu; aqui o primeiro
+         Escape só fecha a lista. */
+      e.preventDefault();
       if (!lista.hidden) esconderSugestoes(); else limparProcura();
     }
   });
@@ -508,8 +531,10 @@
     if (b) escolherSugestao(b);
   });
 
+  /* Uma sugestão em que se carregou já saiu da página quando o clique cá chega, e
+     de fora não veio: sem o `isConnected`, fechava a lista que acabou de abrir. */
   doc.addEventListener('click', function (e) {
-    if (!e.target.closest('.procura')) esconderSugestoes();
+    if (e.target.isConnected && !e.target.closest('.procura')) esconderSugestoes();
   });
 
   /* E FECHA QUANDO O FOCO SAI, não só com Escape ou com um clique fora. Sair da
@@ -536,7 +561,7 @@
     var b = this;
     if (!navigator.geolocation) { estado.textContent = 'Sem acesso à localização.'; return; }
     b.setAttribute('aria-busy', 'true');
-    estado.textContent = '';
+    calar();
     navigator.geolocation.getCurrentPosition(function (pos) {
       b.removeAttribute('aria-busy');
       var la = pos.coords.latitude, lo = pos.coords.longitude;
@@ -549,17 +574,23 @@
         .slice(0, 6);
       if (!perto.length || perto[0].d > 300) { estado.textContent = 'Não há praias perto de ti.'; return; }
       limparProcura();
+      var mostrada = false;
+      function mostrar() {
+        if (mostrada) return;
+        mostrada = true;
+        mostrarSugestoes(perto, 'Mais perto de ti');
+        pedirNotas(perto, notasNaLista);
+        caixa.focus();
+      }
+      /* No Mapa do telemóvel basta o mapa; se não o houver, vem a lista. */
+      var chegaOMapa = TELEMOVEL.matches && mapaAVista() && !emDesenho();
       if (mapaAVista()) {
         abrirMapa().then(function (m) {
-          if (!m) return;
-          m.aqui(la, lo);
-          m.irAPonto(la, lo, 10.2);
+          if (m) { m.aqui(la, lo); m.irAPonto(la, lo, 10.2); }
+          else if (chegaOMapa) mostrar();
         });
-        if (TELEMOVEL.matches) return;
       }
-      mostrarSugestoes(perto, 'Mais perto de ti');
-      pedirNotas(perto, notasNaLista);
-      caixa.focus();
+      if (!chegaOMapa) mostrar();
     }, function () {
       b.removeAttribute('aria-busy');
       estado.textContent = 'Sem acesso à localização.';
@@ -735,7 +766,7 @@
 
      O CARTÃO ABRE JÁ, com o nome e as notas do ficheiro, e os pormenores (os
      números de cada parte e a maré) entram quando a previsão desta praia chega.
-     Sem ficheiro, espera por ela, como sempre. */
+     Sem ficheiro abre à mesma, com o nome, e espera por ela. */
   function escolher(praia, automatico, doMapa) {
     var mudou = praiaActual !== praia;
     praiaActual = praia;
@@ -750,12 +781,7 @@
       if (mudou || !automatico) porEndereco(endereco(praia), automatico);
       doc.title = tituloDe(praia);
     }
-    if (praiaDesenhada !== praia) {
-      if (!adiantar(praia)) {
-        estado.textContent = 'A ver como está…';
-        el('vazio').hidden = true;
-      }
-    }
+    if (praiaDesenhada !== praia && !adiantar(praia)) esperar();
     mapaMostra(praia, automatico, doMapa);
 
     var pedidos = [buscar(urlTempo(praia))];
@@ -791,7 +817,7 @@
          seis toques para ver seis manhãs. */
       if (!mesma) parteAberta = null;
       praiaDesenhada = praia;
-      estado.textContent = '';
+      calar();
       /* As notas destes seis dias passam a valer para o resto do ecrã: as tuas
          praias, a lista, a procura e o mapa. */
       var porDia = {};
@@ -814,8 +840,8 @@
     }).catch(function (e) {
       if (praiaActual !== praia) return;
       /* Uma segunda resposta que falha não apaga a primeira, que chegou bem. */
-      if (praiaDesenhada === praia && dias.length) {
-        estado.textContent = '';
+      if (praiaDesenhada === praia && dias.length || usarCopia() && adiantar(praia)) {
+        calar();
         /* O cartão está com as notas do ficheiro e a previsão não veio: fica com
            elas, e diz de que horas são. */
         if (avaliacoes[0] && avaliacoes[0].adiantada) {
@@ -839,13 +865,14 @@
   var semPrevisao = false;
   function falhou() {
     semPrevisao = true;
-    estado.innerHTML = 'Não consegui ir buscar a previsão. <button class="procura__outra" type="button">Tentar outra vez</button>';
+    if (!estado.querySelector('.procura__outra')) estado.innerHTML = 'Não consegui ir buscar a previsão. <button class="procura__outra" type="button">Tentar outra vez</button>';
   }
   on('procura-estado', 'click', function (e) {
     if (!e.target.closest('.procura__outra')) return;
-    estado.textContent = 'A ver como está…';
+    estado.textContent = A_VER;
     semPrevisao = false;
-    caixa.focus({ preventScroll: true }); esconderSugestoes();
+    /* O botão desaparece. O foco não vai para a procura: no telemóvel abria o teclado. */
+    el('principal').focus({ preventScroll: true });
     if (!ficheiro) irBuscarNotas();
     if (praiaActual) escolher(praiaActual, true);
   });
@@ -866,21 +893,44 @@
     });
     parteAberta = null;
     praiaDesenhada = praia;
-    estado.textContent = '';
+    calar();
     desenhar();
     desenharReserva();
     desenharMapaEListas();
     return true;
+  }
+  /* AINDA SEM NADA DESTA PRAIA, nem no ficheiro: o cartão já é dela, com o nome e a
+     estrela, e o mostrador apagado diz que está a ver. O da anterior sai todo.
+     Enquanto lá ficava, mudar de dia punha os números de uma debaixo do nome da
+     outra, e a estrela guardava a que não se via. */
+  function esperar() {
+    esquecer();
+    el('resultado').hidden = false;
+    el('vazio').hidden = true;
+    desenharDias();
+    desenharQuem();
+    desenharDial(null, A_VER);
+    el('v-dial').querySelector('.dial__nota').textContent = '';
+    el('v-partes').innerHTML = '<p class="visually-hidden">' + A_VER + '</p>';
+    el('v-mare').hidden = el('v-aviso').hidden = true;
+    desenharSemMar();
+    desenharReserva();
+    vigiarOnde();
+    desenharMapaEListas();
   }
   function notaDoFicheiro(p, i) { return ficheiro ? ficheiro.nota(p.i, isoDe(new Date(new Date().getTime() + i * 864e5))) : null; }
 
   function guardarUltima(praia) {
     try { localStorage.setItem('pm:praia', JSON.stringify({ id: F.id(praia), n: praia.n })); } catch (e) { }
   }
-  /* Sem praia no ecrã: nem cartão, nem números que sobrem da anterior. */
-  function esvaziar() {
+  /* Os números que estão no ecrã deixam de ser de alguém. */
+  function esquecer() {
     dias = []; avaliacoes = []; veredictos = []; parteAberta = null; praiaDesenhada = null; dialEm = null;
     doc.body.removeAttribute('data-cor');
+  }
+  /* Sem praia no ecrã: nem cartão, nem números que sobrem da anterior. */
+  function esvaziar() {
+    esquecer();
     el('resultado').hidden = true;
     el('vazio').hidden = false;
     var f = el('v-sem-mar'); if (f) { f.textContent = ''; f.removeAttribute('data-k'); }
@@ -889,7 +939,7 @@
   function fechar(deVolta) {
     praiaActual = null; previsaoDe = null;
     esvaziar();
-    estado.textContent = '';
+    calar();
     if (!deVolta) {
       porEndereco('/');
       try { localStorage.removeItem('pm:praia'); } catch (e) { }
@@ -939,11 +989,12 @@
     var d = new Date(ms);
     return (d.toDateString() === new Date().toDateString() ? 'das ' : 'de ' + d.getDate() + '/' + (d.getMonth() + 1) + ', ') + hora(ms);
   }
+  function semRede(ms) { return 'Sem rede. Previsão ' + horaDaPrevisao(ms) + '.'; }
   function desenharReserva() {
     var p = el('v-antiga');
     if (!p) return;
     p.hidden = previsaoDe == null;
-    p.textContent = previsaoDe == null ? '' : 'Sem rede. Previsão ' + horaDaPrevisao(previsaoDe) + '.';
+    p.textContent = previsaoDe == null ? '' : semRede(previsaoDe);
   }
 
   /* ---------------------------------------------------------- desenhar */
@@ -969,28 +1020,41 @@
   function praiaDosDias() {
     return TELEMOVEL.matches && vista() === 'mapa' ? marcada : praiaActual;
   }
+  /* O que eles mudam no ecrã, para quem o ouve: o mapa, o cartão, ou o que está no
+     lugar dele. */
+  function painelDosDias() {
+    if (TELEMOVEL.matches && vista() === 'mapa') return 'mapa';
+    return !el('resultado').hidden ? 'veredicto' : TELEMOVEL.matches ? 'retrato' : 'melhores';
+  }
   function desenharDias() {
-    var p = praiaDosDias(), s = '';
+    var p = praiaDosDias(), painel = painelDosDias(), s = '';
     for (var i = 0; i < 6; i++) {
       var iso = dataDoDia(i), n = p ? notaEm(p, i) : null, dela = p && p === praiaActual && veredictos[i];
       if (dela) n = veredictos[i].nota;
       var c = N.corDe(n), dita = c ? (dela ? palavraDoDia(i) : palavra(c, i)).toLowerCase() + ', nota ' + n + ' em 100' : '';
       s += '<button class="dia' + (c ? ' dia--' + c : '') + '" type="button" role="tab" data-i="' + i + '" id="dia-' + i + '"' +
-        ' aria-controls="' + (praiaActual ? 'veredicto' : 'melhores') + '" tabindex="' + (i === diaEscolhido ? '0' : '-1') + '"' +
+        ' aria-controls="' + painel + '" tabindex="' + (i === diaEscolhido ? '0' : '-1') + '"' +
         ' aria-selected="' + (i === diaEscolhido) + '" aria-label="' + esc(nomeDiaLongo(iso, i) + (dita ? ', ' + dita : '')) + '">' +
         '<span class="dia__nome" aria-hidden="true">' + esc(nomeDiaCurto(iso, i)) + '</span>' +
         (p && !semPrevisao ? pastilha(n, 'dia__nota') : '') + '</button>';
     }
     el('dias').innerHTML = s;
+    porTopoDoMapa();
+  }
+  /* Os botões pousados no mapa ficam logo abaixo dos dias, e uma frase na linha de
+     estado empurra-os para baixo. */
+  function porTopoDoMapa() {
     if (TELEMOVEL.matches && vista() === 'mapa') {
       el('mapa').style.setProperty('--mapa-topo', Math.round(el('dias').getBoundingClientRect().bottom) + 12 + 'px');
     }
   }
+  if (window.MutationObserver) new MutationObserver(porTopoDoMapa).observe(estado, { childList: true });
 
   function mudarDia(i, focar) {
     diaEscolhido = i;
-    if (praiaActual && dias.length) { desenharDias(); desenharVeredicto(); desenharSemMar(); }
-    else desenharDias();
+    desenharDias();
+    if (praiaActual && dias.length) { desenharVeredicto(); desenharSemMar(); }
+    else if (praiaActual) desenharQuem();
     desenharMapaEListas();
     /* O innerHTML destrói o botão que tem o foco, que passava para o <body>: sem
        o repor, a seta seguinte não fazia nada. */
@@ -1011,22 +1075,26 @@
     mudarDia(novo, true);
   });
 
+  /* De quem é o cartão, e de que dia. */
+  function desenharQuem() {
+    var iso = dataDoDia(diaEscolhido), cam = el('v-caminho');
+    el('veredicto').setAttribute('aria-labelledby', 'dia-' + diaEscolhido);
+    el('v-praia').textContent = praiaActual.n;
+    /* «Portimão», e quando não é hoje também a data: «Portimão · sábado, 26». */
+    var quando = diaEscolhido === 0 ? '' : (diaEscolhido === 1 ? 'amanhã' : diaDaSemana(iso)) + ', ' + new Date(iso + 'T12:00:00').getDate();
+    el('v-dia').textContent = [praiaActual.c || praiaActual.r, quando].filter(Boolean).join(' · ');
+    desenharEstrela();
+    if (cam) cam.href = 'https://www.google.com/maps/dir/?api=1&destination=' + praiaActual.la + ',' + praiaActual.lo;
+  }
   function desenharVeredicto() {
     var d = dias[diaEscolhido], v = veredictos[diaEscolhido], a = avaliacoes[diaEscolhido];
     if (!d) return;
     doc.body.setAttribute('data-cor', v.cor);
-    el('veredicto').setAttribute('aria-labelledby', 'dia-' + diaEscolhido);
-    el('v-praia').textContent = praiaActual.n;
-    /* «Portimão», e quando não é hoje também a data: «Portimão · sábado, 26». */
-    var quando = diaEscolhido === 0 ? '' : (diaEscolhido === 1 ? 'amanhã' : diaDaSemana(d.dia)) + ', ' + new Date(d.dia + 'T12:00:00').getDate();
-    el('v-dia').textContent = [praiaActual.c || praiaActual.r, quando].filter(Boolean).join(' · ');
-    desenharEstrela();
+    desenharQuem();
     desenharDial(v.nota, v.nota == null && a.adiantada ? '' : palavraDoDia(diaEscolhido));
     desenharPartes(a);
     desenharMare(d);
     desenharAvisos(d, v);
-    var cam = el('v-caminho');
-    if (cam) cam.href = 'https://www.google.com/maps/dir/?api=1&destination=' + praiaActual.la + ',' + praiaActual.lo;
     horaDesenhada = new Date().getHours();
   }
 
@@ -1735,6 +1803,13 @@
     if (novo) novo.focus({ preventScroll: true });
   });
 
+  /* Com o Tab, a praia que recebe o foco vem inteira para o ecrã: o encaixe da tira
+     (scroll-snap) desfazia o que o browser rolava. Só com o teclado: rolar debaixo
+     de um dedo mudava o que ele estava a tocar. */
+  on('favoritos-lista', 'focusin', function (e) {
+    if (e.target.matches(':focus-visible')) e.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+
   /* ------------------------------------------- as notas pedidas agora
      A conta é a MESMA do cartão grande (avaliarDia: a média da manhã e da
      tarde): com a nota à vista, «31» no chip e «32» no cartão aberto seria um
@@ -1796,7 +1871,11 @@
     var livres = 140 - gastas.reduce(function (s, g) { return s + g.n; }, 0);
     var todas = aVista(), com = [], sem = [];
     todas.forEach(function (i) { (notaEm(PRAIAS[i], 0) == null ? sem : com).push(PRAIAS[i]); });
-    if (livres < 20 || !sem.length || com.length >= 120) return;
+    if (livres < 20 || !sem.length || com.length >= 120) {
+      if (com.length) chegaram();
+      else if (sem.length && !praiaActual) falhou();   /* já se pediu tudo o que se podia neste minuto, e não veio nada */
+      return;
+    }
     var kx = Math.cos(39.5 * Math.PI / 180), lote = [], quantas = Math.min(48, livres, sem.length, 120 - com.length);
     var longe = sem.map(function (p) {
       return com.reduce(function (m, q) { return Math.min(m, Math.pow((p.lo - q.lo) * kx, 2) + Math.pow(p.la - q.la, 2)); }, Infinity);
@@ -1812,15 +1891,24 @@
     aCompletar = true;
     pedirNotas(lote, desenharMapaEListas).then(function (n) {
       aCompletar = false;
-      if (n) completarNotas();
-      else if (!praiaActual && !PRAIAS.some(function (p) { return notaEm(p) != null; })) falhou();
+      if (n) { chegaram(); completarNotas(); }
+      else if (PRAIAS.some(function (p) { return notaEm(p) != null; })) chegaram();
+      else if (usarCopia()) { calar(); desenharDias(); desenharMapaEListas(); }
+      else if (!praiaActual) falhou();
     });
   }
 
   /* =================================================== SEM PRAIA ABERTA ====
      No computador, as melhores do que o mapa mostra. No telemóvel, na primeira
      visita, Portugal com as notas do dia. */
-  var D = window.Desenho;
+  /* Sem o desenho.js (uma ligação que cai a meio) fica-se sem o desenho e sem as
+     ilhas ao lado do mapa, e mais nada: a procura, o cartão e o mapa continuam. */
+  var D = window.Desenho || {
+    FOLHAS: { continente: { caixa: [0, 0, 1, 1] }, acores: { caixa: [0, 0, 1, 1] }, madeira: { caixa: [0, 0, 1, 1] } },
+    folhaDe: function (p) { return p.r === 'Açores' ? 'acores' : p.r === 'Madeira' ? 'madeira' : 'continente'; },
+    folha: function () { return { pontos: [] }; },
+    svg: function () { return ''; }
+  };
   var ESCURO = matchMedia('(prefers-color-scheme: dark)');
 
   /* Até cinco, uma por concelho, e só as que valem a viagem. */
@@ -1839,7 +1927,7 @@
   function zonaDita() {
     if (!mapaGrande || mapaGrande.emCasa()) return 'Continente';
     var z = mapaGrande.zona();
-    return mapaGrande.mapa.getZoom() > 8.2 || z === 'continente' ? 'Nesta zona' : z === 'acores' ? 'Açores' : 'Madeira';
+    return z === 'continente' || !mapaGrande.inteira(z) ? 'Nesta zona' : z === 'acores' ? 'Açores' : 'Madeira';
   }
   function desenharVazio() {
     var v = el('vazio');
@@ -1915,6 +2003,7 @@
 
   function vista() { return doc.body.getAttribute('data-vista') || 'inicio'; }
   function mapaAVista() { return !TELEMOVEL.matches || vista() === 'mapa'; }
+  function emDesenho() { return el('mapa').hasAttribute('data-desenho'); }   /* não há mapa: está lá Portugal desenhado */
 
   /* A folga à volta do que se enquadra. Com o país à vista, o continente chega-se
      para a direita se as ilhas precisarem do lugar. */
@@ -1922,13 +2011,14 @@
   function margensDoMapa(casa) {
     var alvo = el('mapa-tela'), W = alvo.clientWidth, H = alvo.clientHeight, tel = TELEMOVEL.matches, m;
     if (tel) {
-      m = { top: (Math.round(el('dias').getBoundingClientRect().bottom) || 130) + 18, right: 10, bottom: 92, left: 10 };
+      /* Em cima cabe o nome de uma praia do Minho, que fica por cima do ponto dela. */
+      m = { top: (Math.round(el('dias').getBoundingClientRect().bottom) || 130) + 30, right: 10, bottom: 92, left: 10 };
       /* Telemóvel deitado: não há altura para dar, e o mapa fica à direita da cápsula. */
       if (DEITADO.matches) {
         m.bottom = 16; m.left = Math.round(el('capsula').getBoundingClientRect().right) + 8;
         return m;
       }
-      if (!casa) { m.top += 52; m.left = m.right = 30; }   /* os botões, e a pastilha de quem está à beira */
+      if (!casa) { m.top += 40; m.left = m.right = 30; }   /* os botões, e a pastilha de quem está à beira */
     } else m = { top: casa ? 34 : 84, right: 40, bottom: 34, left: 40 };
     if (!casa) return m;
     /* O continente tem de largura metade da altura (0,505). A costa que as caixas
@@ -1957,19 +2047,18 @@
       if (!window.Mapa || !window.Mapa.possivel()) { semMotor = true; throw new Error('sem-webgl'); }
       desenharIlhas();
       var tela = el('mapa-tela'), margens = margensDoMapa(true);
-      if (!el('mapa').hasAttribute('data-desenho')) el('mapa-esboco').innerHTML = window.Mapa.esboco(tela.clientWidth, tela.clientHeight, margens);
+      if (!emDesenho() && window.Desenho) el('mapa-esboco').innerHTML = window.Mapa.esboco(tela.clientWidth, tela.clientHeight, margens);
       return window.Mapa.abrir(tela, {
         praias: PRAIAS, escuro: ESCURO.matches, tipo: tipo, margens: margens,
         nota: function (i) { return notaEm(PRAIAS[i]); },
+        curto: curto,
         aoTocar: function (i) {
           if (TELEMOVEL.matches) marcar(PRAIAS[i]);
           else escolher(PRAIAS[i], false, true);
         },
         aoTocarFora: function () { esconderSugestoes(); if (TELEMOVEL.matches && marcada) marcar(null); },
         aoAbrir: function (i) {
-          if (!TELEMOVEL.matches) { levar(i); return; }
-          escolher(PRAIAS[i]);
-          porVista('inicio');
+          if (TELEMOVEL.matches) abrirNoInicio(PRAIAS[i]); else levar(i);
         },
         /* O que está por cima do mapa e pode tapar o nome de uma praia. */
         tapado: function () {
@@ -1995,7 +2084,7 @@
       el('mapa').setAttribute('data-pronto', '');
       setTimeout(function () { el('mapa-esboco').textContent = ''; }, 600);
       /* Da outra vez não havia rede, e ficou o desenho. */
-      if (el('mapa').hasAttribute('data-desenho')) {
+      if (emDesenho()) {
         el('mapa').removeAttribute('data-desenho');
         el('mapa-tela').querySelector('.retrato--mapa').remove();
         verPortugal(true);
@@ -2026,7 +2115,7 @@
 
   function pintarMapa() {
     if (mapaGrande) mapaGrande.pintar(null, tipo);
-    else if (el('mapa').hasAttribute('data-desenho')) semMapa();
+    else if (emDesenho()) semMapa();
     if (mapaPequeno) mapaPequeno.pintar();
     if (PRAIAS.length && mapaAVista()) desenharIlhas();
   }
@@ -2044,17 +2133,18 @@
     if (!doMapa || !mapaGrande.naVista(praia.i, 60)) levar(praia.i);
   }
   /* No telemóvel, tocar numa praia escreve-lhe o nome e a nota, e os dias passam
-     a ser os dela. Tocar no nome abre-a. */
+     a ser os dela. Tocar no nome abre-a. Com `ir`, o mapa vai até ela. */
   function marcar(p, ir) {
     marcada = p;
     if (p) porTipo(p.m ? 'mar' : 'rio');
     desenharDias();
-    abrirMapa().then(function (m) {
-      if (!m || marcada !== p) return;
+    if (p) pedirNotas([p], function () { desenharDias(); pintarMapa(); }, true);   // a nota de agora, a mesma que vai estar no cartão
+    return abrirMapa().then(function (m) {
+      if (!m || marcada !== p) return m;
       m.escolher(p ? p.i : null);
       if (p && ir) levar(p.i);
+      return m;
     });
-    if (p) pedirNotas([p], function () { desenharDias(); pintarMapa(); }, true);   // a nota de agora, a mesma que vai estar no cartão
   }
 
   /* As duas ilhas ao lado do continente, com a melhor nota do dia. */
@@ -2126,6 +2216,7 @@
       if (a.dataset.vista === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     if (!TELEMOVEL.matches) return;
+    chegaram();      /* de que horas são as notas: no Início di-lo o cartão, no Mapa a linha de estado */
     if (v === 'mapa') {
       marcada = praiaActual;
       if (marcada) porTipo(marcada.m ? 'mar' : 'rio');
@@ -2161,14 +2252,17 @@
   });
 
   /* Da procura: na vista Mapa do telemóvel, o mapa vai até à praia; em todo o
-     resto, abre-se. */
+     resto, e também quando afinal não há mapa, abre-se. */
   function irAPraia(p) {
     if (!p) return;
-    if (TELEMOVEL.matches && vista() === 'mapa') {
+    if (!TELEMOVEL.matches || vista() !== 'mapa') escolher(p);
+    else if (emDesenho()) abrirNoInicio(p);
+    else {
       limparProcura(); caixa.blur(); juntarRecente(p);
-      marcar(p, true);
-    } else escolher(p);
+      marcar(p, true).then(function (m) { if (!m && marcada === p && vista() === 'mapa') abrirNoInicio(p); });
+    }
   }
+  function abrirNoInicio(p) { escolher(p); porVista('inicio'); }
   /* Um concelho mostra-se no mapa, com as praias dele no enquadramento. */
   function verConcelho(c) {
     limparProcura(); caixa.blur();
@@ -2398,6 +2492,9 @@
   }
 
   on('conta-perfil', 'click', function () {
+    /* Este botão fica escondido com o menu: quem devolve o foco ao fechar precisa de
+       um que continue à vista. */
+    el('conta-menu').querySelector('summary').focus({ preventScroll: true });
     el('conta-menu').open = false;
     desenharPerfil();
     abrirPainel('perfil');
@@ -2741,14 +2838,14 @@
     if (hoje !== diaAberto) {
       diaAberto = hoje;
       diaEscolhido = 0;
-      dias = [];
+      esquecer();
       if (praiaActual) escolher(praiaActual, true); else desenharDias();
       desenharMapaEListas();
     } else if (dias.length && new Date().getHours() !== horaDesenhada) desenhar();
-    if (ficheiro && new Date().getTime() - ficheiro.em > 4 * 36e5) refrescarNotas();
+    if (ficheiro && (ficheiroGuardado || new Date().getTime() - ficheiro.em > 4 * 36e5)) refrescarNotas();
   });
   function refrescarNotas() {
-    carregarNotas().then(function (a) { if (a) { ficheiro = a; desenharDias(); desenharMapaEListas(); } });
+    carregarNotas().then(function (a) { if (a) { ficheiro = a; chegaram(); desenharDias(); desenharMapaEListas(); } });
   }
   /* A rede voltou: o que estava guardado dá lugar ao de agora, e o mapa vem. Sem
      tirar das mãos o que se está a escrever. */

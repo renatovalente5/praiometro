@@ -198,7 +198,7 @@ a { color: inherit; }
   list-style: none; display: inline-flex; align-items: center; cursor: pointer;
   font-size: .88rem; font-weight: 600; color: var(--tinta);
   background: var(--carta); border: 0; border-radius: 999px;
-  padding: .5rem 1.05rem; min-height: 40px;
+  padding: .5rem 1.05rem; min-height: 44px;
 }
 .conta__entrar > summary::-webkit-details-marker { display: none; }
 .conta__entrar > summary:hover, .conta__entrar[open] > summary { background: var(--carta-2); }
@@ -223,7 +223,7 @@ a { color: inherit; }
 .conta__menu > summary { list-style: none; cursor: pointer; display: inline-flex; border-radius: 50%; }
 .conta__menu > summary::-webkit-details-marker { display: none; }
 .conta__inicial {
-  width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   background: var(--marca); color: var(--carta); font-weight: 800; font-size: 1rem;
 }
 .conta__corpo {
@@ -269,7 +269,7 @@ a { color: inherit; }
 }
 .painel__titulo { font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em; }
 .painel__x {
-  flex: none; width: 40px; height: 40px; display: grid; place-items: center; cursor: pointer;
+  flex: none; width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer;
   background: var(--carta-2); border: 0; border-radius: 50%; color: var(--tinta);
 }
 .painel__x svg { width: 18px; height: 18px; }
@@ -375,7 +375,8 @@ a { color: inherit; }
 .favoritos { margin-top: .75rem; }
 .favoritos__lista {
   list-style: none; display: flex; gap: .45rem; overflow-x: auto;
-  padding: .25rem var(--gutter); scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter);
+  padding: .45rem var(--gutter); margin-block: -.2rem;   /* o anel do foco cabe cá dentro */
+  scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter);
   scrollbar-width: none;
 }
 .favoritos__lista::-webkit-scrollbar { display: none; }
@@ -469,7 +470,7 @@ body[data-cor="vermelho"] { --dial-sol: var(--vermelho-sol); }
 /* Manhã e tarde lado a lado, com a mesma forma todos os dias. Cada uma abre os
    seus números por baixo, à largura das duas: o <li> não faz caixa
    (display: contents) e o painel ocupa a segunda linha da grelha. */
-.partes { margin: 1.15rem 0 0; }
+.partes { margin: 1.15rem 0 0; min-height: 92px; }   /* a dos blocos, para nada saltar quando eles chegam */
 .parte--verde    { --p-cor: var(--verde);    --p-fundo: var(--verde-luz);    --p-icone: var(--verde-icone); }
 .parte--amarelo  { --p-cor: var(--amarelo);  --p-fundo: var(--amarelo-luz);  --p-icone: var(--amarelo-icone); }
 .parte--vermelho { --p-cor: var(--vermelho); --p-fundo: var(--vermelho-luz); --p-icone: var(--vermelho-icone); }
@@ -634,10 +635,13 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 }
 .grande__voltar svg { width: 20px; height: 20px; }
 .dois { display: inline-flex; padding: 4px; border-radius: 999px; }
-.dois__um { min-height: 36px; min-width: 56px; padding: 0 1rem; border: 0; border-radius: 999px; background: none; cursor: pointer; font: inherit; font-weight: 700; color: var(--tinta-2); transition: background var(--t), color var(--t); }
+/* Cheio só por dentro da moldura, mas o dedo pega nela toda: 44 px. */
+.dois__um { position: relative; min-height: 36px; min-width: 56px; padding: 0 1rem; border: 0; border-radius: 999px; background: none; cursor: pointer; font: inherit; font-weight: 700; color: var(--tinta-2); transition: background var(--t), color var(--t); }
+.dois__um::before { content: ""; position: absolute; inset: -4px 0; }
+.dois__um:first-child::before { left: -4px; } .dois__um:last-child::before { right: -4px; }
 .dois__um[aria-checked="true"] { background: var(--marca); color: var(--carta); }
-.grande__zoom { position: absolute; z-index: 2; right: 14px; bottom: 40px; display: none; border-radius: 999px; padding: 4px; }
-.grande__zoom button { display: grid; place-items: center; width: 40px; height: 42px; border: 0; border-radius: 999px; background: none; cursor: pointer; color: var(--tinta); }
+.grande__zoom { position: absolute; z-index: 2; right: 14px; bottom: 40px; display: none; border-radius: 999px; padding: 2px; }
+.grande__zoom button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 999px; background: none; cursor: pointer; color: var(--tinta); }
 .grande__zoom button:hover { background: var(--carta-2); }
 .grande__zoom svg { width: 20px; height: 20px; }
 .grande__fonte {
@@ -663,7 +667,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 
 /* A praia escolhida no mapa: o nome e a nota, por cima do ponto. */
 .etiqueta {
-  display: inline-flex; align-items: center; gap: .55rem; max-width: min(76vw, 20rem); padding: .32rem .36rem .32rem .95rem; border: 0; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: .55rem; min-height: 44px; max-width: min(76vw, 20rem); padding: .32rem .36rem .32rem .95rem; border: 0; border-radius: 999px;
   background: var(--marca); color: var(--carta); font: 700 .98rem/1.25 var(--f); cursor: pointer; white-space: nowrap;
   box-shadow: 0 8px 22px -6px rgba(6, 30, 46, .55);
 }

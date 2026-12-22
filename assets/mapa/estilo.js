@@ -79,7 +79,7 @@
       version: 8,
       sources: {
         base: { type: 'vector', tiles: [o.mosaicos + '{z}/{x}/{y}.pbf'], minzoom: 0, maxzoom: 13, bounds: [-32.5, 31.5, 3, 47] },
-        contorno: { type: 'geojson', data: raiz.Desenho.terra() },
+        contorno: { type: 'geojson', data: raiz.Desenho ? raiz.Desenho.terra() : { type: 'FeatureCollection', features: [] } },
         espanha: { type: 'geojson', data: o.espanha },
         terras: { type: 'geojson', data: { type: 'FeatureCollection', features: terras.map(function (x) {
           return { type: 'Feature', geometry: { type: 'Point', coordinates: [x[1], x[2]] }, properties: { nome: x[0], lado: x[3], mar: x[4], peso: x[5] } }; }) } },

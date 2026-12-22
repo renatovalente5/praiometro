@@ -13,15 +13,17 @@
 (function (raiz) {
   'use strict';
 
+  /* A água de dentro (rias, rios, albufeiras) tem o MESMO tom do mar: com um tom
+     próprio via-se uma linha direita na barra do Tejo, onde uma acaba e a outra começa. */
   var TEMAS = {
     claro: {
       mar: '#cfe3ee', brilho: '#eef7fb', terra: '#fbfaf7', mata: '#eff3ea', cidade: '#f1f0ed', areia: '#f3dfae',
-      agua: '#c3dbe8', via: '#e2e0db', viaMenor: '#ebeae6', fronteira: '#a9b9c4', nome: '#5b6c78', halo: '#fbfaf7',
+      agua: '#cfe3ee', via: '#e2e0db', viaMenor: '#ebeae6', fronteira: '#a9b9c4', nome: '#5b6c78', halo: '#fbfaf7',
       verde: '#ffb000', amarelo: '#e6cb90', vermelho: '#a9b8c5', vazio: '#fbfaf7', aro: '#ffffff', numero: '#0e1b24'
     },
     escuro: {
       mar: '#071c29', brilho: '#12384c', terra: '#132f3e', mata: '#15333d', cidade: '#183746', areia: '#57492a',
-      agua: '#0a2433', via: '#23424f', viaMenor: '#1b3946', fronteira: '#3d5c6d', nome: '#9fb6c5', halo: '#132f3e',
+      agua: '#071c29', via: '#23424f', viaMenor: '#1b3946', fronteira: '#3d5c6d', nome: '#9fb6c5', halo: '#132f3e',
       verde: '#ffb000', amarelo: '#d0b67e', vermelho: '#7d93a5', vazio: '#132f3e', aro: '#0a1f2c', numero: '#0b1a24'
     }
   };

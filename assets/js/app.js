@@ -345,17 +345,17 @@
       '<span class="sugestao__nota">' + (n == null ? '' : pastilha(n) + '<span class="visually-hidden">, ' + dita + '</span>') + '</span></li>';
   }
   function distanciaDita(km) { return km < 1 ? 'menos de 1 km' : num(km) + ' km'; }
-  function mostrarSugestoes(arr, titulo, terras) {
-    terras = terras || [];
-    if (!arr.length && !terras.length) { esconderSugestoes(); return; }
+  function linhaDeConcelho(c, i) {
+    return '<li class="sugestao" role="option" id="sug-' + i + '" aria-selected="false" data-c="' + esc(c.k) + '">' +
+      '<span class="sugestao__nome">' + esc(c.nome) + '</span>' +
+      '<span class="sugestao__meta">' + (c.repetido ? esc(c.regiao) + ' · ' : '') + plural(c.praias.length, 'praia', 'praias') + '</span>' + LUGAR + '</li>';
+  }
+  /* `arr`: praias e concelhos, pela ordem em que se mostram. */
+  function mostrarSugestoes(arr, titulo) {
+    if (!arr.length) { esconderSugestoes(); return; }
     lista.innerHTML =
       (titulo ? '<li class="sugestao sugestao--titulo" role="presentation"><span class="sugestao__meta">' + esc(titulo) + '</span></li>' : '') +
-      terras.map(function (c, i) {
-        return '<li class="sugestao" role="option" id="sug-' + i + '" aria-selected="false" data-c="' + esc(c.k) + '">' +
-          '<span class="sugestao__nome">' + esc(c.nome) + '</span>' +
-          '<span class="sugestao__meta">' + (c.repetido ? esc(c.regiao) + ' · ' : '') + plural(c.praias.length, 'praia', 'praias') + '</span>' + LUGAR + '</li>';
-      }).join('') +
-      arr.map(function (p, i) { return linhaDePraia(p, terras.length + i); }).join('');
+      arr.map(function (x, i) { return x.praias ? linhaDeConcelho(x, i) : linhaDePraia(x, i); }).join('');
     lista.hidden = false;
     lista.scrollTop = 0;
     caixa.setAttribute('aria-expanded', 'true');
@@ -425,16 +425,19 @@
       r = nome.concat(resto, r.filter(function (p) { return dela.indexOf(p) < 0; })).slice(0, 7);
     }
     r.forEach(function (p) { p.d = null; });
-    var quantas = r.length + terras.length;
+    /* «Nazaré» é uma praia e um concelho: quem escreve isso e carrega no Enter
+       quer a Praia da Nazaré. O concelho fica logo a seguir. */
+    var propria = terras.length === 1 && r[0] && limpo(r[0].n).replace(/^praia (d[aeo]s? )?/, '') === terras[0].b;
+    r = propria ? [r[0]].concat(terras, r.slice(1)) : terras.concat(r);
     /* «Não encontrei» num <li role=presentation> dentro do listbox não é
        anunciado por leitor nenhum, e dizer aria-expanded="true" sobre uma lista
        sem opções é mentira. A mensagem vai para a região que já é live. */
-    if (caixa.value.trim().length >= 2 && !quantas) {
+    if (caixa.value.trim().length >= 2 && !r.length) {
       esconderSugestoes();
       estado.textContent = 'Não encontrei essa praia.';
     } else {
       estado.textContent = '';
-      mostrarSugestoes(r, null, terras);
+      mostrarSugestoes(r);
     }
   });
   on('limpar', 'click', function () { limparProcura(); caixa.focus(); });
@@ -851,7 +854,6 @@
     doc.body.removeAttribute('data-cor');
     el('resultado').hidden = true;
     el('vazio').hidden = false;
-    doc.documentElement.classList.remove('com-praia');
     var f = el('v-sem-mar'); if (f) { f.textContent = ''; f.removeAttribute('data-k'); }
   }
   /* O ✕ do cartão (computador), e o Voltar para um ecrã sem praia. */
@@ -920,7 +922,6 @@
   function desenhar() {
     el('resultado').hidden = false;
     el('vazio').hidden = true;
-    doc.documentElement.classList.remove('com-praia');
     desenharDias();
     desenharVeredicto();
     desenharSemMar();
@@ -1889,7 +1890,8 @@
     if (TELEMOVEL.matches) {
       var topo = Math.round(el('dias').getBoundingClientRect().bottom) || 130;
       m = { top: topo + 18, right: 10, bottom: 92, left: 10 };
-    } else m = { top: 34, right: 40, bottom: 34, left: 40 };
+      if (!casa) { m.top += 52; m.left = m.right = 30; }   /* os botões, e a pastilha de quem está à beira */
+    } else m = { top: casa ? 34 : 84, right: 40, bottom: 34, left: 40 };
     if (casa) {
       var caixa = el('ilhas').offsetWidth + (TELEMOVEL.matches ? 24 : 34), largo = (H - m.top - m.bottom) * .505;
       if ((W - largo) / 2 < caixa) m.left = Math.max(m.left, Math.min(caixa, W - largo - m.right));
@@ -1919,6 +1921,14 @@
           if (!TELEMOVEL.matches) { levar(i); return; }
           escolher(PRAIAS[i]);
           porVista('inicio');
+        },
+        /* O que está por cima do mapa e pode tapar o nome de uma praia. */
+        tapado: function () {
+          var casa = el('mapa-tela').getBoundingClientRect();
+          return [el('ilhas'), el('mapa-tipo')].filter(function (e) { return !e.hidden && e.offsetWidth; }).map(function (e) {
+            var r = e.getBoundingClientRect();
+            return { left: r.left - casa.left, right: r.right - casa.left, top: r.top - casa.top, bottom: r.bottom - casa.top };
+          });
         },
         aoSair: function (casa) {
           el('mapa-voltar').hidden = casa;

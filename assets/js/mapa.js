@@ -124,15 +124,41 @@
         b.className = 'etiqueta etiqueta--' + (cor || 'sem') + (qual === 'sobre' ? ' etiqueta--sobre' : '');
         if (deToque) { b.type = 'button'; b.setAttribute('aria-label', p.n + (n == null ? '' : ', nota ' + n) + '. Abrir'); }
         else b.setAttribute('aria-hidden', 'true');
-        b.innerHTML = '<span class="etiqueta__nome"></span>' + (n == null ? '' : '<b class="pas pas--' + cor + '">' + n + '</b>');
+        b.innerHTML = '<span class="etiqueta__nome"></span>' + (n == null ? '' : '<b class="pas pas--' + cor + '">' + n + '</b>') +
+          (deToque ? '<svg class="etiqueta__abre" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5.5 6.5 6.5L9 18.5"/></svg>' : '');
         b.firstChild.textContent = p.n;
         if (deToque) b.addEventListener('click', function (ev) { ev.stopPropagation(); if (o.aoAbrir) o.aoAbrir(i); });
-        etiquetas[qual] = { i: i, marca: new ML.Marker({ element: b, anchor: 'bottom', offset: [0, -9], subpixelPositioning: true })
+        a = etiquetas[qual] = { i: i, b: b, dx: 0, marca: new ML.Marker({ element: b, anchor: 'bottom', offset: [0, -9], subpixelPositioning: true })
           .setLngLat([p.lo, p.la]).addTo(mapa) };
+        a.w = b.offsetWidth; a.h = b.offsetHeight;
+        encostar(a);
       }
+      /* Uma praia ao canto não pode ter o nome cortado pela borda do mapa, nem por
+         baixo das caixas das ilhas: a etiqueta chega-se para o lado e a ponta fica
+         onde está a praia. */
+      function encostar(a) {
+        var p = o.praias[a.i], q = mapa.project([p.lo, p.la]), meia = a.w / 2, baixo = q.y - 9, cima = baixo - a.h;
+        var esq = 8, dir = mapa.getContainer().clientWidth - 8;
+        (o.tapado ? o.tapado() : []).forEach(function (r) {
+          if (q.x > r.left && baixo > r.top && cima < r.bottom) esq = Math.max(esq, r.right + 8);
+        });
+        var dx = q.x - meia < esq ? esq - (q.x - meia) : q.x + meia > dir ? dir - (q.x + meia) : 0;
+        dx = Math.round(Math.max(24 - meia, Math.min(meia - 24, dx)));
+        if (dx === a.dx) return;
+        a.dx = dx;
+        a.marca.setOffset([dx, -9]);
+        a.b.style.setProperty('--ponta', -dx + 'px');
+      }
+      mapa.on('move', function () {
+        if (etiquetas.escolhida) encostar(etiquetas.escolhida);
+        if (etiquetas.sobre) encostar(etiquetas.sobre);
+      });
 
       /* ------------------------------------------------ o que se vê */
-      function margem() { return mapa.getPadding(); }
+      /* O meio do que está destapado, em relação ao meio do mapa. Vai no `offset`
+         e não no `padding`: o padding de um voo fica no mapa e somava-se ao do
+         enquadramento seguinte (Portugal aparecia pela metade). */
+      function meio() { return [(margens.left - margens.right) / 2, (margens.top - margens.bottom) / 2]; }
       function visiveis() {
         var c = mapa.getContainer(), W = c.clientWidth, H = c.clientHeight, r = [];
         for (var i = 0; i < o.praias.length; i++) {
@@ -185,10 +211,10 @@
         emCasa: emCasa,
         irPara: function (i, z) {
           var p = o.praias[i];
-          mapa.flyTo({ center: [p.lo, p.la], zoom: z || Math.max(9.6, Math.min(mapa.getZoom(), 12.5)), padding: margens, speed: 1.5, curve: 1.35 });
+          mapa.flyTo({ center: [p.lo, p.la], zoom: z || Math.max(9.6, Math.min(mapa.getZoom(), 12.5)), offset: meio(), speed: 1.5, curve: 1.35 });
         },
         saltar: function (la, lo, z) { mapa.jumpTo({ center: [lo, la], zoom: z }); },
-        irAPonto: function (la, lo, z) { mapa.flyTo({ center: [lo, la], zoom: z || 10, padding: margens, speed: 1.5, curve: 1.35 }); },
+        irAPonto: function (la, lo, z) { mapa.flyTo({ center: [lo, la], zoom: z || 10, offset: meio(), speed: 1.5, curve: 1.35 }); },
         irACaixa: function (cx, maxZoom) { mapa.fitBounds(cx, { padding: margens, maxZoom: maxZoom || 12, speed: 1.5, curve: 1.35 }); },
         irAVista: function (v) { mapa.fitBounds(E.VISTAS[v], { padding: margens, speed: 1.6, curve: 1.3 }); },
         zoom: function (d) { mapa.easeTo({ zoom: mapa.getZoom() + d, duration: 220 }); },

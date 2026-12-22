@@ -658,9 +658,10 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   box-shadow: 0 8px 22px -6px rgba(6, 30, 46, .55);
 }
 .etiqueta__nome { overflow: hidden; text-overflow: ellipsis; }
-.etiqueta::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 14px; height: 14px; margin-left: -7px; border-radius: 3px; background: inherit; transform: rotate(45deg); z-index: -1; }
+.etiqueta::after { content: ""; position: absolute; left: calc(50% + var(--ponta, 0px)); bottom: -5px; width: 14px; height: 14px; margin-left: -7px; border-radius: 3px; background: inherit; transform: rotate(45deg); z-index: -1; }
 .etiqueta .pas { font-size: .95rem; }
 .etiqueta--sem { padding-right: .95rem; }
+.etiqueta__abre { display: none; width: 16px; height: 16px; flex: none; margin: 0 .1rem 0 -.3rem; }
 .etiqueta--sobre { pointer-events: none; }
 .aqui { width: 18px; height: 18px; border-radius: 50%; background: #1f7fd6; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(31, 127, 214, .22), 0 1px 5px rgba(0, 0, 0, .3); }
 
@@ -705,6 +706,11 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   .ilha { padding: .45rem .45rem .4rem .6rem; border-radius: 18px; gap: .15rem .3rem; font-size: .82rem; }
   .ilha .pas { min-width: 0; padding: .12em .42em; }
   .dois__um { min-width: 0; padding: 0 .75rem; font-size: .95rem; }
+  .etiqueta__abre { display: block; }   /* tocar-lhe abre a praia */
+}
+/* Num ecrã de 320 não cabe ao lado da cápsula. */
+@media (max-width: 379.98px) {
+  .grande__fonte { left: auto; right: 10px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* ======================================================== O COMPUTADOR ==== */

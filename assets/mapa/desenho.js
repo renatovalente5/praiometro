@@ -77,5 +77,15 @@
     return { type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: poligonos } };
   }
 
-  raiz.Desenho = { FOLHAS: FOLHAS, folhaDe: folhaDe, projetar: projetar, folha: folha, svg: svg, terra: terra };
+  /* E desenhado tal como o mapa a sério o mostra (Mercator), para se ver o país
+     enquanto ele não está pronto sem nada saltar quando aparece. `e` é píxeis
+     por grau de longitude; x0 e y0, o sítio do ecrã onde cai o ponto 0° N, 0° E. */
+  function norte(la) { return Math.log(Math.tan(Math.PI / 4 + la * Math.PI / 360)) * 180 / Math.PI; }
+  function esboco(x0, y0, e) {
+    return terra().geometry.coordinates.map(function (p) {
+      return 'M' + p[0].map(function (q) { return (x0 + q[0] * e).toFixed(1) + ' ' + (y0 - norte(q[1]) * e).toFixed(1); }).join('L') + 'Z';
+    }).join('');
+  }
+
+  raiz.Desenho = { FOLHAS: FOLHAS, folhaDe: folhaDe, projetar: projetar, folha: folha, svg: svg, terra: terra, norte: norte, esboco: esboco };
 })(typeof window !== 'undefined' ? window : globalThis);

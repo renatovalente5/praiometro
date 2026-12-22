@@ -281,15 +281,11 @@
   /* O país em contorno, para se ver enquanto o motor não chega. As contas são as
      do enquadramento dele: o mapa aparece-lhe por cima sem nada saltar. */
   function esboco(W, H, m) {
-    var v = E.VISTAS.continente, norte = function (la) { return Math.log(Math.tan(Math.PI / 4 + la * Math.PI / 360)) * 180 / Math.PI; };
-    var o = v[0][0], s = norte(v[0][1]), l = v[1][0], n = norte(v[1][1]);
+    var D = window.Desenho, v = E.VISTAS.continente, o = v[0][0], s = D.norte(v[0][1]), l = v[1][0], n = D.norte(v[1][1]);
     var e = Math.min((W - m.left - m.right) / (l - o), (H - m.top - m.bottom) / (n - s));
     var x0 = (W + m.left - m.right - (o + l) * e) / 2, y0 = (H + m.top - m.bottom + (s + n) * e) / 2;
     x0 += Math.max(0, W - x0 - e);     /* o mapa não passa para lá do meridiano 1° leste (maxBounds) */
-    return '<svg width="' + W + '" height="' + H + '" aria-hidden="true" focusable="false"><path class="desenho__terra" d="' +
-      window.Desenho.terra().geometry.coordinates.map(function (p) {
-        return 'M' + p[0].map(function (q) { return (x0 + q[0] * e).toFixed(1) + ' ' + (y0 - norte(q[1]) * e).toFixed(1); }).join('L') + 'Z';
-      }).join('') + '"/></svg>';
+    return '<svg width="' + W + '" height="' + H + '" aria-hidden="true" focusable="false"><path class="desenho__terra" d="' + D.esboco(x0, y0, e) + '"/></svg>';
   }
 
   /* Há WebGL? Pergunta-se antes de descarregar o motor. */

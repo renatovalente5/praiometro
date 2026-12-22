@@ -81,6 +81,10 @@ jobs:
           node _source/testar-favoritos.js
           node _source/testar-slugs.js
           node _source/testar-metodologia.js
+          # As notas de todas as praias: o ficheiro que o Worker escreve e o
+          # site lê, e o próprio Worker com a Open-Meteo a fingir.
+          node _source/testar-notas.js
+          (cd notas && node testar.mjs)
           # Rede a falhar a sério, contra servidores locais: decide se a
           # bateria nocturna pinta de vermelho ou deixa um aviso.
           node _source/testar-rede.js
@@ -93,6 +97,11 @@ jobs:
       - name: Montar o _site/
         run: node _build/gerar.js
 
+      # Os 12 mil mosaicos do mapa, de uma Release deste repositório, com a
+      # impressão digital conferida (ver o cabeçalho do ficheiro).
+      - name: Juntar os mosaicos do mapa
+        run: node _build/mosaicos.js
+
       # O gerador já falha sozinho se algo proibido lá for parar. Isto é a
       # segunda fechadura, e olha para o resultado e não para a intenção.
       - name: Confirmar que não sai o que não deve
@@ -100,7 +109,7 @@ jobs:
           for f in MODELO.md MONETIZACAO.md README.md LICENSE _config.yml; do
             if [ -e "_site/$f" ]; then echo "::error::$f foi parar ao _site/"; exit 1; fi
           done
-          for d in _source _build .github; do
+          for d in _source _build .github notas conta movel; do
             if [ -e "_site/$d" ]; then echo "::error::a pasta $d foi parar ao _site/"; exit 1; fi
           done
           test -s _site/CNAME || { echo "::error::_site/CNAME vazio ou em falta"; exit 1; }
@@ -164,9 +173,10 @@ jobs:
           rm nomes.txt tipos.txt
           mkdir _site && tar -xzf site.tgz -C _site && rm site.tgz
           test -f _site/index.html && test -f _site/praia-do-furadouro/index.html || { echo "FALTA a entrada ou as praias"; exit 1; }
+          test -f _site/mapa/index.html && test -f _site/mosaicos/0/0/0.pbf || { echo "FALTA o mapa ou os mosaicos"; exit 1; }
           test -z "$(find _site -type l)"             || { echo "ligações simbólicas no _site"; exit 1; }
           test -z "$(find _site ! -type f ! -type d)" || { echo "ficheiros especiais no _site"; exit 1; }
-          for x in _source _build .github .git conta movel wrangler.jsonc wrangler.toml .dev.vars .env; do
+          for x in _source _build .github .git conta movel notas wrangler.jsonc wrangler.toml .dev.vars .env; do
             test ! -e "_site/$x" || { echo "$x NÃO devia ser publicado"; exit 1; }
           done
           test -z "$(find _site -name '*.md' -o -name '*.py' -o -name '*.yml')" || { echo "documentação ou código no _site"; exit 1; }
@@ -205,11 +215,14 @@ jobs:
       - name: O que tem de dar 200
         run: |
           sleep 20
-          for u in / /robots.txt /sitemap.xml /404.html /privacidade.html \
+          for u in / /mapa/ /robots.txt /sitemap.xml /404.html /privacidade.html \
                    /metodologia/ /nortada/ /praias/ /praias/centro/ \
                    /praia-do-furadouro/ /praia-do-barril-leste/ \
                    /data/praias.json /assets/css/estilo.css \
-                   /assets/css/texto.css /manifest.webmanifest; do
+                   /assets/css/texto.css /manifest.webmanifest \
+                   /assets/js/mapa.js /assets/mapa/estilo.js \
+                   /assets/mapa/maplibre-gl-6.23.1.mjs /assets/mapa/maplibre-gl-6.23.1-worker.mjs \
+                   /mosaicos/0/0/0.pbf /mosaicos/9/243/197.pbf /mosaicos/13/3898/3075.pbf; do
             c=$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
             echo "  $u -> $c"
             [ "$c" = "200" ] || { echo "::error::$u devolveu $c"; exit 1; }
@@ -219,6 +232,7 @@ jobs:
         run: |
           for u in /MODELO.md /MONETIZACAO.md /README.md /LICENSE \
                    /_source/verificar.py /_build/gerar.js /_config.yml /nao-existe-xpto \
+                   /mosaicos/13/0/0.pbf /notas/wrangler.jsonc \
                    /praia-que-nao-existe/; do
             c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
             echo "  $u -> $c"

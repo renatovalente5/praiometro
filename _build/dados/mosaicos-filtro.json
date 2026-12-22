@@ -1,0 +1,12 @@
+{
+ "earth": ["all", ["==", "$type", "Polygon"], ["==", "kind", "earth"]],
+ "water": ["any",
+   ["all", ["==", "$type", "Polygon"], ["!=", "kind", "ocean"], ["!in", "kind", "swimming_pool", "fountain"]],
+   ["all", ["==", "$type", "LineString"], ["==", "kind", "river"]]],
+ "landuse": ["in", "kind", "beach", "sand", "forest", "wood", "park", "nature_reserve", "national_park", "residential", "industrial", "commercial"],
+ "roads": ["any",
+   ["all", ["in", "kind", "highway", "major_road"], ["!has", "is_link"]],
+   ["all", ["==", "kind", "minor_road"], ["!in", "kind_detail", "service"]]],
+ "places": ["==", "kind", "locality"],
+ "boundaries": ["==", "kind", "country"]
+}

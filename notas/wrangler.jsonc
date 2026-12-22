@@ -16,5 +16,7 @@
   // Um Worker não lê outro da mesma zona por fetch: a lista de praias vem por esta ligação.
   "services": [{ "binding": "SITE", "service": "praiometro-site" }],
   "kv_namespaces": [{ "binding": "KV", "id": "POR_CRIAR" }],
-  "observability": { "enabled": true }
+  // Só o que o próprio Worker escreve: os registos de cada pedido (com o IP) ficam desligados,
+  // porque a página de privacidade diz que não os guardamos.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
 }

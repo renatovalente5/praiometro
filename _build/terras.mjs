@@ -26,9 +26,12 @@ const lugares = [];
 const OUTRO = { 'Porto Santo': 'Vila Baleira', 'Calheta de S. Jorge': 'Calheta', 'Corvo': 'Vila do Corvo' };
 const A_MAO = { 'Vila Nova de Gaia': [-8.6118, 41.1239, 7], 'Vale de Cambra': [-8.3955, 40.8486, 5] };
 const MOSTRA = { 'Calheta de S. Jorge': 'Calheta' };
-/* Onde as contas punham o nome no mar, na outra margem do rio ou em Espanha. */
-const LADO = { 'Almada': 's', 'Cascais': 'n', 'Caminha': 's', 'Vila Real de Santo António': 'n', 'Lajes do Pico': 'n', 'Nordeste': 'o',
-  'Ribeira Grande': 's', 'Ribeira Brava': 'n', 'Santa Cruz das Flores': 'o' };
+/* Onde as contas punham o nome no mar, na outra margem do rio ou em Espanha. À
+   beira da fronteira contam os três cantos do lado, porque o nome salta para o
+   que estiver livre: Alcoutim e Monção liam-se sempre do lado de lá. */
+const LADO = { 'Almada': 's', 'Cascais': 'n', 'Lajes do Pico': 'n', 'Nordeste': 'o', 'Ribeira Grande': 's', 'Ribeira Brava': 'n',
+  'Santa Cruz das Flores': 'o', 'Caminha': 's', 'Vila Nova de Cerveira': 'e', 'Monção': 's', 'Miranda do Douro': 'o',
+  'Alcoutim': 'o', 'Castro Marim': 'o', 'Vila Real de Santo António': 'o' };
 
 const limpo = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const porNome = new Map();
@@ -61,4 +64,15 @@ for (const [k, ps] of concelhos) {
 }
 saida.sort((a, b) => b[4] - a[4] || a[0].localeCompare(b[0], 'pt'));
 fs.writeFileSync(path.join(raiz, 'assets/mapa/terras.json'), '[\n' + saida.map((l) => JSON.stringify(l)).join(',\n') + '\n]\n');
+
+/* Confere a fronteira: o meio do nome, em cada canto do lado dele, com o zoom em 10. */
+const raia = JSON.parse(fs.readFileSync(path.join(raiz, 'assets/mapa/espanha.json'), 'utf8'));
+const aneis = [raia.geometry || raia].flatMap((g) => (g.type === 'Polygon' ? [g.coordinates] : g.coordinates)).map((p) => p[0]);
+const la = (x, y) => aneis.some((r) => r.reduce((d, [a, b], i) => { const [c, e] = r[(i || r.length) - 1]; return (b > y) !== (e > y) && x < ((c - a) * (y - b)) / (e - b) + a ? !d : d; }, false));
+const CANTOS = { n: [[0, 1], [-1, 1], [1, 1]], s: [[0, -1], [-1, -1], [1, -1]], e: [[1, 0], [1, 1], [1, -1]], o: [[-1, 0], [-1, 1], [-1, -1]], '': [[0, 0], [0, 1], [0, -1], [1, 0], [-1, 0]] };
+const fora = saida.filter(([nome, x, y, lado]) => CANTOS[lado].some(([i, j]) => {
+  const r = i && j ? 19 : 27, meio = Math.min(nome.length * 7, 92) / 2, grau = (512 * 2 ** 10) / 360;
+  return la(x + (i * (r + meio)) / grau, y + (j * (r + 14) * Math.cos((y * Math.PI) / 180)) / grau);
+}));
+if (fora.length) console.warn('ATENÇÃO, estes nomes podem ler-se em Espanha (ver LADO): ' + fora.map((l) => l[0]).join(', '));
 console.log(saida.length + ' terras, ' + saida.filter((l) => l[4]).length + ' com mar' + (falta.length ? '; sem lugar: ' + falta.join(', ') : ''));

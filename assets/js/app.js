@@ -2012,13 +2012,13 @@
     var alvo = el('mapa-tela'), W = alvo.clientWidth, H = alvo.clientHeight, tel = TELEMOVEL.matches, m;
     if (tel) {
       /* Em cima cabe o nome de uma praia do Minho, que fica por cima do ponto dela. */
-      m = { top: (Math.round(el('dias').getBoundingClientRect().bottom) || 130) + 30, right: 10, bottom: 92, left: 10 };
+      m = { top: (Math.round(el('dias').getBoundingClientRect().bottom) || 130) + 36, right: 10, bottom: 92, left: 10 };
       /* Telemóvel deitado: não há altura para dar, e o mapa fica à direita da cápsula. */
       if (DEITADO.matches) {
         m.bottom = 16; m.left = Math.round(el('capsula').getBoundingClientRect().right) + 8;
         return m;
       }
-      if (!casa) { m.top += 40; m.left = m.right = 30; }   /* os botões, e a pastilha de quem está à beira */
+      if (!casa) { m.top += 34; m.left = m.right = 30; }   /* os botões, e a pastilha de quem está à beira */
     } else m = { top: casa ? 34 : 84, right: 40, bottom: 34, left: 40 };
     if (!casa) return m;
     /* O continente tem de largura metade da altura (0,505). A costa que as caixas

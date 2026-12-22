@@ -218,6 +218,18 @@
 
   /* O ficheiro traz a data dentro, e por isso uma cópia de ontem ainda serve
      para os dias que lá estão — mas diz-se que é uma cópia. */
+  function irBuscarNotas() {
+    aEsperaDoFicheiro = true;
+    carregarNotas().then(function (a) {
+      ficheiro = a;
+      aEsperaDoFicheiro = false;
+      if (a && !praiaActual) estado.textContent = '';
+      if (praiaActual && praiaDesenhada !== praiaActual) adiantar(praiaActual);
+      desenharDias();
+      desenharMapaEListas();
+      completarNotas();
+    });
+  }
   function carregarNotas() {
     return fetch('/notas.json').then(function (r) {
       if (!r.ok) throw new Error(r.status);
@@ -726,6 +738,7 @@
     var mudou = praiaActual !== praia;
     praiaActual = praia;
     previsaoDe = null;          /* praia nova: a marca da reserva recomeça */
+    semPrevisao = false;
     var focoAoPedir = doc.activeElement;
     limparProcura();
     caixa.blur();
@@ -810,16 +823,30 @@
         }
         return;
       }
-      estado.textContent = 'Não consegui ir buscar a previsão. Tenta outra vez.';
       /* O CARTÃO INTEIRO SAI. Limpar só as avaliações deixava lá os `dias` e os
          `veredictos` da praia anterior: a tira continuava a responder ao clique
          e o cartão passava a dizer o NOME da praia nova por cima dos números, da
          maré e do mapa da antiga — sem nada no ecrã a dizê-lo. */
       esvaziar();
+      falhou();
       desenharDias();
       desenharVazio();
     });
   }
+  /* Sem previsão nenhuma para mostrar: diz-se uma vez, com o gesto que resolve. */
+  var semPrevisao = false;
+  function falhou() {
+    semPrevisao = true;
+    estado.innerHTML = 'Não consegui ir buscar a previsão. <button class="procura__outra" type="button">Tentar outra vez</button>';
+  }
+  on('procura-estado', 'click', function (e) {
+    if (!e.target.closest('.procura__outra')) return;
+    estado.textContent = 'A ver como está…';
+    semPrevisao = false;
+    caixa.focus({ preventScroll: true }); esconderSugestoes();
+    if (!ficheiro) irBuscarNotas();
+    if (praiaActual) escolher(praiaActual, true);
+  });
 
   /* As notas do ficheiro, na forma em que o modelo as daria — sem factores, e
      por isso os blocos ainda não abrem. Devolve false se não há ficheiro. */
@@ -950,7 +977,7 @@
         ' aria-controls="' + (praiaActual ? 'veredicto' : 'melhores') + '" tabindex="' + (i === diaEscolhido ? '0' : '-1') + '"' +
         ' aria-selected="' + (i === diaEscolhido) + '" aria-label="' + esc(nomeDiaLongo(iso, i) + (dita ? ', ' + dita : '')) + '">' +
         '<span class="dia__nome" aria-hidden="true">' + esc(nomeDiaCurto(iso, i)) + '</span>' +
-        (p ? pastilha(n, 'dia__nota') : '') + '</button>';
+        (p && !semPrevisao ? pastilha(n, 'dia__nota') : '') + '</button>';
     }
     el('dias').innerHTML = s;
     if (TELEMOVEL.matches && vista() === 'mapa') {
@@ -1781,7 +1808,11 @@
     }
     gastas.push({ t: agora, n: lote.length });
     aCompletar = true;
-    pedirNotas(lote, desenharMapaEListas).then(function (n) { aCompletar = false; if (n) completarNotas(); });
+    pedirNotas(lote, desenharMapaEListas).then(function (n) {
+      aCompletar = false;
+      if (n) completarNotas();
+      else if (!praiaActual && !PRAIAS.some(function (p) { return notaEm(p) != null; })) falhou();
+    });
   }
 
   /* =================================================== SEM PRAIA ABERTA ====
@@ -1885,20 +1916,34 @@
 
   /* A folga à volta do que se enquadra. Com o país à vista, o continente chega-se
      para a direita se as ilhas precisarem do lugar. */
+  var DEITADO = matchMedia('(max-width: 999.98px) and (max-height: 540px) and (orientation: landscape)');
   function margensDoMapa(casa) {
-    var alvo = el('mapa-tela'), W = alvo.clientWidth, H = alvo.clientHeight, m;
-    if (TELEMOVEL.matches) {
-      var topo = Math.round(el('dias').getBoundingClientRect().bottom) || 130;
-      m = { top: topo + 18, right: 10, bottom: 92, left: 10 };
+    var alvo = el('mapa-tela'), W = alvo.clientWidth, H = alvo.clientHeight, tel = TELEMOVEL.matches, m;
+    if (tel) {
+      m = { top: (Math.round(el('dias').getBoundingClientRect().bottom) || 130) + 18, right: 10, bottom: 92, left: 10 };
+      /* Telemóvel deitado: não há altura para dar, e o mapa fica à direita da cápsula. */
+      if (DEITADO.matches) {
+        m.bottom = 16; m.left = Math.round(el('capsula').getBoundingClientRect().right) + 8;
+        return m;
+      }
       if (!casa) { m.top += 52; m.left = m.right = 30; }   /* os botões, e a pastilha de quem está à beira */
     } else m = { top: casa ? 34 : 84, right: 40, bottom: 34, left: 40 };
-    if (casa) {
-      var caixa = el('ilhas').offsetWidth + (TELEMOVEL.matches ? 24 : 34), largo = (H - m.top - m.bottom) * .505;
-      if ((W - largo) / 2 < caixa) m.left = Math.max(m.left, Math.min(caixa, W - largo - m.right));
-      if (TELEMOVEL.matches) {
-        var minho = W - m.right - largo * (tipo === 'mar' ? .81 : .75), botoes = el('mapa-tipo').getBoundingClientRect().right;
-        if (minho - 24 < botoes) m.top += tipo === 'mar' ? 22 : 44;
-      }
+    if (!casa) return m;
+    /* O continente tem de largura metade da altura (0,505). A costa que as caixas
+       das ilhas podiam tapar é a do Alentejo, que começa a um quinto dessa
+       largura; se elas chegarem à altura de Lisboa, é o Cabo Raso, mesmo à ponta. */
+    var ilhas = el('ilhas'), caixa = ilhas.offsetWidth + (tel ? 24 : 34), alto = H - m.top - m.bottom;
+    var largo = Math.min(alto * .505, W - m.left - m.right);
+    var topoDelas = ilhas.getBoundingClientRect().top - alvo.getBoundingClientRect().top;
+    var livre = topoDelas < m.top + (alto - largo / .505) / 2 + .73 * largo / .505 ? .02 : .2;
+    if ((W + m.left - m.right - largo) / 2 + livre * largo < caixa) {
+      if (caixa + (1 - livre) * largo > W - m.right) largo = (W - m.right - caixa) / (1 - livre);
+      m.left = Math.max(m.left, Math.round(caixa - livre * largo));
+    }
+    /* E o Minho não fica por baixo do «Mar | Rio». */
+    if (tel) {
+      var minho = (W + m.left - m.right - largo) / 2 + largo * (tipo === 'mar' ? .19 : .25);
+      if (minho - 24 < el('mapa-tipo').getBoundingClientRect().right) m.top += tipo === 'mar' ? 22 : 44;
     }
     return m;
   }
@@ -1958,9 +2003,12 @@
   }
   /* Sem WebGL, ou sem rede para ir buscar o motor: Portugal desenhado, que já cá está. */
   function semMapa() {
-    var t = el('mapa-tela');
-    if (mapaGrande || !t.clientWidth) return;
-    t.innerHTML = '<div class="retrato retrato--mapa">' + portugal(t.clientWidth, t.clientHeight - (TELEMOVEL.matches ? 240 : 40), tipo) + '</div>';
+    var t = el('mapa-tela'), L = t.clientWidth;
+    if (mapaGrande || !L) return;
+    el('ilhas').hidden = true;      /* o desenho já as tem */
+    var cima = TELEMOVEL.matches ? el('mapa-tipo').getBoundingClientRect().bottom - t.getBoundingClientRect().top + 8 : 16;
+    var A = Math.max(240, t.clientHeight - cima - (TELEMOVEL.matches ? 88 : 16));
+    t.innerHTML = '<div class="retrato retrato--mapa" style="top:' + Math.round(cima) + 'px;height:' + Math.round(A) + 'px">' + portugal(L, A, tipo) + '</div>';
     el('mapa').setAttribute('data-pronto', ''); el('mapa').setAttribute('data-desenho', '');
   }
 
@@ -2020,12 +2068,12 @@
     el('mapa-voltar').hidden = false;
     el('mapa-voltar').focus({ preventScroll: true });
   });
-  function verPortugal() {
+  function verPortugal(ja) {
     if (!mapaGrande) return;
     if (doc.activeElement === el('mapa-voltar')) mapaGrande.mapa.getCanvas().focus({ preventScroll: true });
     el('ilhas').hidden = false;
     mapaGrande.margens(margensDoMapa(true));
-    mapaGrande.irAVista('continente');
+    mapaGrande.irAVista('continente', ja === true);
   }
   on('mapa-voltar', 'click', verPortugal);
   [].forEach.call(doc.querySelectorAll('.grande__zoom button'), function (b) {
@@ -2169,12 +2217,21 @@
     marcada = praiaActual;
     desenharDias();
     desenharMapaEListas();
-    if (mapaAVista()) abrirMapa().then(function (m) { if (m) { m.medir(); verPortugal(); } });
+    if (mapaAVista()) abrirMapa().then(function (m) { if (m) { m.medir(); verPortugal(true); } });
   });
-  var aMedir = 0;
+  /* Quem tinha o país à vista continua a tê-lo na janela nova; quem estava a ver
+     uma praia de perto fica onde estava. */
+  var aMedir = 0, tinhaOPais = true;
   addEventListener('resize', function () {
+    if (!aMedir) tinhaOPais = !el('ilhas').hidden;
     clearTimeout(aMedir);
-    aMedir = setTimeout(function () { desenharDias(); if (!mapaGrande) pintarMapa(); desenharVazio(); }, 120);
+    aMedir = setTimeout(function () {
+      aMedir = 0;
+      desenharDias();
+      if (!mapaGrande) pintarMapa();
+      else if (tinhaOPais && mapaAVista()) verPortugal(true);
+      desenharVazio();
+    }, 120);
   });
 
   /* -------------------------------------------------------------- conta */
@@ -2617,14 +2674,7 @@
 
       /* As notas de todas. O cartão que abriu sem elas fica com as suas, que são
          mais frescas; tudo o resto pinta-se. */
-      carregarNotas().then(function (a) {
-        ficheiro = a;
-        aEsperaDoFicheiro = false;
-        if (praiaActual && praiaDesenhada !== praiaActual) adiantar(praiaActual);
-        desenharDias();
-        desenharMapaEListas();
-        completarNotas();
-      });
+      irBuscarNotas();
 
       /* A troca do código já foi feita no arranque, fora desta cadeia. Aqui só
          falta juntar as listas, que precisa das praias carregadas.

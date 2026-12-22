@@ -216,7 +216,7 @@
         saltar: function (la, lo, z) { mapa.jumpTo({ center: [lo, la], zoom: z }); },
         irAPonto: function (la, lo, z) { mapa.flyTo({ center: [lo, la], zoom: z || 10, offset: meio(), speed: 1.5, curve: 1.35 }); },
         irACaixa: function (cx, maxZoom) { mapa.fitBounds(cx, { padding: margens, maxZoom: maxZoom || 12, speed: 1.5, curve: 1.35 }); },
-        irAVista: function (v) { mapa.fitBounds(E.VISTAS[v], { padding: margens, speed: 1.6, curve: 1.3 }); },
+        irAVista: function (v, ja) { mapa.fitBounds(E.VISTAS[v], { padding: margens, speed: 1.6, curve: 1.3, animate: !ja }); },
         zoom: function (d) { mapa.easeTo({ zoom: mapa.getZoom() + d, duration: 220 }); },
         margens: function (m) { margens = m; },
         tema: function (e) { if (e === escuro) return; escuro = e; mapa.setStyle(estilo(), { diff: false }); },

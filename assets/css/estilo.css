@@ -363,6 +363,10 @@ a { color: inherit; }
 .sugestao__mapa { grid-column: 2; grid-row: 1 / span 2; width: 22px; height: 22px; color: var(--tinta-3); }
 .procura__estado { color: var(--tinta-2); font-size: .95rem; padding: .55rem 1.1rem 0; }
 .procura__estado:empty { display: none; }
+.procura__outra {
+  display: inline-flex; align-items: center; min-height: 44px; margin: .3rem .2rem 0 0; padding: 0 1.1rem; border: 0; border-radius: 999px;
+  background: var(--marca); color: var(--carta); font: inherit; font-weight: 700; cursor: pointer;
+}
 
 /* ===================================================== AS TUAS PRAIAS ==== */
 .favoritos { margin-top: .75rem; }
@@ -592,7 +596,8 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 .retrato__ilhas > span { position: absolute; left: 3%; top: 38%; display: grid; justify-items: center; transform: translateY(-50%); }
 .retrato__ilhas > span + span { top: auto; bottom: 12px; transform: none; }
 .retrato__ilhas i { font-style: normal; font-size: .85rem; font-weight: 600; color: var(--tinta-2); margin-top: -14px; }
-.retrato--mapa { border-radius: 0; height: 100%; }
+.retrato--mapa { position: absolute; left: 0; right: 0; border-radius: 0; }
+.grande[data-desenho] .grande__zoom { display: none; }
 .desenho { display: block; }
 .desenho__terra { fill: var(--terra-mapa); }
 .desenho .p { stroke: none; }
@@ -688,12 +693,13 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 
 /* ===================================================== O TELEMÓVEL, NO MAPA ==== */
 @media (max-width: 999.98px) {
+  .lado > main { min-height: calc(100svh - 4rem); }   /* o rodapé começa abaixo da dobra: a cápsula não lhe fica por cima */
   body[data-vista="mapa"] { overflow: hidden; }
   body[data-vista="mapa"] .grande { display: block; position: fixed; inset: 0; z-index: 1; }
   body[data-vista="mapa"] :is(.topo, .favoritos, .resultado, .vazio, .rodape) { display: none; }
   /* A procura e os dias ficam por cima do mapa; o resto da coluna deixa passar o dedo. */
   body[data-vista="mapa"] .app { pointer-events: none; }
-  body[data-vista="mapa"] .grande, body[data-vista="mapa"] :is(.procura__caixa, .sugestoes, .dias) { pointer-events: auto; }
+  body[data-vista="mapa"] .grande, body[data-vista="mapa"] :is(.procura__caixa, .procura__estado, .sugestoes, .dias) { pointer-events: auto; }
   body[data-vista="mapa"] .procura { margin-top: calc(.75rem + env(safe-area-inset-top, 0px)); }
   body[data-vista="mapa"] .procura__estado { width: fit-content; margin: .5rem auto 0; padding: .5rem 1rem; background: var(--carta); border-radius: 999px; box-shadow: var(--sombra-mapa); }
   body[data-vista="mapa"] .procura__estado:empty { display: none; }
@@ -711,6 +717,16 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 /* Num ecrã de 320 não cabe ao lado da cápsula. */
 @media (max-width: 379.98px) {
   .grande__fonte { left: auto; right: 10px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* Deitado, no Mapa: a procura e os dias numa linha, as ilhas lado a lado em baixo. */
+@media (max-width: 999.98px) and (max-height: 540px) and (orientation: landscape) {
+  body[data-vista="mapa"] .lado { max-width: none; }
+  body[data-vista="mapa"] .lado > main { display: grid; grid-template-columns: minmax(230px, 1fr) minmax(0, 1.5fr); align-content: start; align-items: start; }
+  body[data-vista="mapa"] :is(.procura, .dias) { margin-top: calc(.6rem + env(safe-area-inset-top, 0px)); }
+  body[data-vista="mapa"] .dias { margin-left: calc(.6rem - var(--gutter)); }
+  .ilhas { display: flex; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .grande__fonte { left: auto; right: 10px; bottom: 6px; }
 }
 
 /* ======================================================== O COMPUTADOR ==== */
@@ -731,7 +747,8 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
   .favoritos__lista { flex-wrap: wrap; max-height: 11rem; overflow: hidden auto; }
   .onde { display: none; }
   .melhores { display: block; margin-top: .9rem; }
-  .retrato { display: none; }
+  .retrato:not(.retrato--mapa) { display: none; }
+  .retrato--mapa .retrato__terra { right: 50%; transform: translate(50%, -50%); }
   .grande { display: block; position: relative; margin: 16px 16px 16px 0; border-radius: 28px; }
   .grande__topo { left: 16px; top: 16px; }
   .grande__zoom { display: grid; }

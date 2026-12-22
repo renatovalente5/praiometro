@@ -1882,7 +1882,8 @@
   function aVista() {
     if (mapaGrande && mapaAVista()) {
       var v = mapaGrande.visiveis();
-      if (mapaGrande.emCasa()) PRAIAS.forEach(function (p) { if (p.m && tipo === 'mar' && D.folhaDe(p) !== 'continente') v.push(p.i); });
+      /* com o país à vista, também as ilhas: a melhor nota delas está nas caixas ao lado */
+      if (mapaGrande.emCasa()) PRAIAS.forEach(function (p) { if (!!p.m === (tipo === 'mar') && D.folhaDe(p) !== 'continente') v.push(p.i); });
       return v;
     }
     return PRAIAS.filter(function (p) { return p.m; }).map(function (p) { return p.i; });

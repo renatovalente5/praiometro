@@ -1046,6 +1046,7 @@
     }
     el('dias').innerHTML = s;
     porTopoDoMapa();
+    esbocar();
   }
   /* Os botões pousados no mapa ficam logo abaixo dos dias, e uma frase na linha de
      estado empurra-os para baixo. */
@@ -1993,7 +1994,9 @@
   function desenharRetrato() {
     var r = el('retrato'), L = r.clientWidth;
     if (!L) return;
-    var A = Math.round(Math.max(360, Math.min(innerHeight - (r.getBoundingClientRect().top + scrollY) - 92, 640)));
+    /* O que sobra entre os dias e a cápsula. Num iPhone SE com as barras do Safari são
+       uns 240: chegam para o país inteiro, e um desenho maior ficava por baixo dela. */
+    var A = Math.round(Math.max(240, Math.min(innerHeight - (r.getBoundingClientRect().top + scrollY) - 92, 640)));
     r.style.height = A + 'px';
     r.innerHTML = portugal(L, A, 'mar');
   }
@@ -2051,15 +2054,37 @@
     return m;
   }
 
+  /* AS MEDIDAS COM QUE O PAÍS FOI ENQUADRADO. Mudam sem ninguém mexer no mapa: a
+     janela, os dias a crescer quando levam notas, e sobretudo o Safari do iPhone, que ao
+     abrir de propósito para uma ligação dá primeiro a altura toda e só depois põe as
+     barras. O mapa que nascia nesse meio tempo ficava grande demais para sempre, com o
+     Algarve por baixo da cápsula. Se mudaram, enquadra-se outra vez. */
+  var enquadrado = '', esbocado = '';
+  function medidas(m) { var t = el('mapa-tela'); return [t.clientWidth, t.clientHeight, m.top, m.right, m.bottom, m.left].join(); }
+  function acertarPortugal() {
+    if (mapaGrande && mapaAVista() && !el('ilhas').hidden && medidas(margensDoMapa(true)) !== enquadrado) verPortugal(true);
+  }
+  /* O país em contorno enquanto o motor não chega, no sítio exato onde o mapa vai aparecer. */
+  function esbocar() {
+    var t = el('mapa-tela');
+    if (mapaGrande || !mapaPedido || !t.clientWidth || emDesenho() || !window.Desenho || !window.Mapa) return;
+    var m = margensDoMapa(true), q = medidas(m);
+    if (q === esbocado) return;
+    esbocado = q;
+    el('mapa-esboco').innerHTML = window.Mapa.esboco(t.clientWidth, t.clientHeight, m);
+  }
+
   function abrirMapa() {
     if (semMotor) return Promise.resolve(null);
     if (mapaPedido) return mapaPedido;
     mapaPedido = praiasProntas.then(function () {
       if (!window.Mapa || !window.Mapa.possivel()) { semMotor = true; throw new Error('sem-webgl'); }
       desenharIlhas();
-      var tela = el('mapa-tela'), margens = margensDoMapa(true);
-      if (!emDesenho() && window.Desenho) el('mapa-esboco').innerHTML = window.Mapa.esboco(tela.clientWidth, tela.clientHeight, margens);
-      return window.Mapa.abrir(tela, {
+      esbocado = '';
+      esbocar();
+      var margens = margensDoMapa(true);
+      enquadrado = medidas(margens);
+      return window.Mapa.abrir(el('mapa-tela'), {
         praias: PRAIAS, escuro: ESCURO.matches, tipo: tipo, margens: margens,
         nota: function (i) { return notaEm(PRAIAS[i]); },
         curto: curto,
@@ -2100,6 +2125,7 @@
         el('mapa-tela').querySelector('.retrato--mapa').remove();
         verPortugal(true);
       }
+      acertarPortugal();
       var p = TELEMOVEL.matches ? marcada : praiaActual;
       if (p) m.escolher(p.i);
       desenharVazio();
@@ -2185,7 +2211,9 @@
     if (!mapaGrande) return;
     if (doc.activeElement === el('mapa-voltar')) mapaGrande.mapa.getCanvas().focus({ preventScroll: true });
     el('ilhas').hidden = false;
-    mapaGrande.margens(margensDoMapa(true));
+    var m = margensDoMapa(true);
+    enquadrado = medidas(m);
+    mapaGrande.margens(m);
     mapaGrande.irAVista('continente', ja === true);
   }
   on('mapa-voltar', 'click', verPortugal);
@@ -2236,6 +2264,7 @@
       abrirMapa().then(function (m) {
         if (!m) return;
         m.medir();
+        acertarPortugal();
         m.pintar(null, tipo);
         m.escolher(marcada ? marcada.i : null);
       });
@@ -2345,7 +2374,7 @@
     aMedir = setTimeout(function () {
       aMedir = 0;
       desenharDias();
-      if (!mapaGrande) pintarMapa();
+      if (!mapaGrande) { pintarMapa(); esbocar(); }
       else if (tinhaOPais && mapaAVista()) verPortugal(true);
       desenharVazio();
     }, 120);

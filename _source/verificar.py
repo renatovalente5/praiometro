@@ -1031,6 +1031,17 @@ def _():
     todas = {nota(f, p['id']) for p in PRAIAS if p['m']}
     ver(r['terra'] == 1 and r['ilhas'] == 2 and len(r['notas']) >= 8 and set(r['notas']) <= todas and r['alto'] >= 300 and r['href'] == '/mapa/' and r['nome'],
         'com Portugal desenhado e %d notas no lugar delas' % len(r['notas']), 'o desenho de Portugal: %s' % r)
+    # Um iPhone SE com as barras do Safari, e um Android pequeno com as do Chrome.
+    cabe = []
+    for l, a in ((375, 549), (360, 560)):
+        antes = c.js("document.getElementById('retrato').style.height")
+        tamanho(c, l, a)
+        esperar(c, "document.getElementById('retrato').style.height !== '%s'" % antes, 5)
+        cabe.append(c.js("[Math.round(document.getElementById('capsula').getBoundingClientRect().top - document.getElementById('retrato').getBoundingClientRect().bottom), document.querySelectorAll('.retrato__terra .pas').length]"))
+    tamanho(c, 390, 844)
+    esperar(c, "document.getElementById('retrato').getBoundingClientRect().height >= 300", 5)
+    ver(all(folga >= 8 and n >= 5 for folga, n in cabe), 'e cabe inteiro por cima da cápsula em 375×549 e 360×560 (sobram %s px)' % ' e '.join(str(x[0]) for x in cabe),
+        'em 375×549 e 360×560 o desenho fica a %s px da cápsula, com %s notas' % (' e '.join(str(x[0]) for x in cabe), ' e '.join(str(x[1]) for x in cabe)))
     painel = "(function(){ var i = document.querySelector('#dias [aria-selected=true]').getAttribute('aria-controls'), p = document.getElementById(i); return [i, !!p && !!p.getClientRects().length]; })()"
     a = c.js(painel)
     clicar(c, '#retrato')
@@ -2006,6 +2017,28 @@ def _():
     mapa_pronto(c)
     ver(len(pintado(c)) >= 6 and terra(c) >= 5 and not c.js('__erros') and esperar(c, "!document.getElementById('mapa-esboco').firstChild", 3), 'e quando eles respondem não se perde nada',
         'depois de os mosaicos responderem ficaram %d notas, a terra em %d de 6 sítios, e os erros %s' % (len(no_mapa(c)), terra(c), c.js('__erros')))
+    fechar(c)
+
+    # A JANELA MUDA ANTES DE O MOTOR CHEGAR. O Safari do iPhone, quando abre de propósito
+    # para uma ligação, dá primeiro a altura toda e só depois põe as barras dele: o mapa
+    # ficava com as medidas de antes, com o Algarve por baixo da cápsula.
+    motor = threading.Event()
+    Pedido.presos = {'/assets/mapa/maplibre': motor}
+    try:
+        c = novo(390, 844, webgl=True, pagina='/mapa/')
+        esperar(c, "!!document.querySelector('#mapa-esboco path')", 10)
+        tamanho(c, 390, 664)
+        time.sleep(.6)
+        esboco = c.js("document.querySelector('#mapa-esboco path').getAttribute('d')")
+    finally:
+        motor.set()
+        Pedido.presos = {}
+    mapa_pronto(c)
+    norte, sul = c.js("""(function(){ var m = __mapa.mapa, y = m.getContainer().getBoundingClientRect().top, r = function(s){ return document.querySelector(s).getBoundingClientRect(); };
+      return [Math.round(y + m.project([-8.2, 42.154]).y - r('#dias').bottom), Math.round(r('#capsula').top - y - m.project([-7.89, 36.96]).y)]; })()""")
+    desvio = c.js(_ESBOCO % json.dumps(esboco or ''))
+    ver(norte > 0 and sul > 0 and desvio <= 2, 'a janela encolhe enquanto o motor não chega: o país fica inteiro, a %d px dos dias e a %d da cápsula, e o esboço também' % (norte, sul),
+        'a janela encolheu enquanto o motor não chegava: o norte ficou a %d px dos dias, o sul a %d da cápsula, e o esboço a %.1f px do mapa' % (norte, sul, desvio))
     fechar(c)
 
     # Sem o motor (o servidor recusa-o) fica Portugal desenhado, e o resto da página

@@ -58,5 +58,24 @@
       }).join('') + '</svg>';
   }
 
-  raiz.Desenho = { FOLHAS: FOLHAS, folhaDe: folhaDe, projetar: projetar, folha: folha, svg: svg };
+  /* O mesmo contorno em coordenadas: é a terra do mapa a sério enquanto os
+     mosaicos não chegam, e a que fica se não chegarem. */
+  function terra() {
+    var poligonos = [];
+    Object.keys(FOLHAS).forEach(function (k) {
+      var f = FOLHAS[k], kx = KM * Math.cos(f.lat0 * Math.PI / 180);
+      f.d.split('M').slice(1).forEach(function (anel) {
+        var a = anel.replace(/[Zz]/g, '').split('L').map(function (q) {
+          var v = q.trim().split(/[ ,]+/);
+          return [+(f.lon0 + v[0] / kx).toFixed(4), +(f.latTop - v[1] / KM).toFixed(4)];
+        });
+        if (a.length < 3) return;
+        a.push(a[0]);
+        poligonos.push([a]);
+      });
+    });
+    return { type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: poligonos } };
+  }
+
+  raiz.Desenho = { FOLHAS: FOLHAS, folhaDe: folhaDe, projetar: projetar, folha: folha, svg: svg, terra: terra };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -56,6 +56,7 @@
       version: 8,
       sources: {
         base: { type: 'vector', tiles: [o.mosaicos + '{z}/{x}/{y}.pbf'], minzoom: 0, maxzoom: 13, bounds: [-32.5, 31.5, 3, 47] },
+        contorno: { type: 'geojson', data: raiz.Desenho.terra() },
         espanha: { type: 'geojson', data: o.espanha },
         cidades: { type: 'geojson', data: { type: 'FeatureCollection', features: CIDADES.map(function (c) {
           return { type: 'Feature', properties: { nome: c[0], lado: c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
@@ -71,6 +72,8 @@
           paint: { 'line-color': t.brilho, 'line-width': exp(1.4, [5, b[0], 10, b[0] * 3]), 'line-blur': lin([5, 2, 10, 6]),
                    'line-opacity': lin([8, b[1], 10.3, 0]) } };
       })).concat([
+        /* o contorno leve, só até haver mosaicos (quem o tira é o mapa.js) */
+        { id: 'contorno', type: 'fill', source: 'contorno', paint: { 'fill-color': t.terra } },
         { id: 'terra', type: 'fill', source: 'base', 'source-layer': 'earth', paint: { 'fill-color': t.terra } },
         { id: 'mata', type: 'fill', source: 'base', 'source-layer': 'landuse', minzoom: 7,
           filter: ['in', ['get', 'kind'], ['literal', ['forest', 'wood', 'park']]],

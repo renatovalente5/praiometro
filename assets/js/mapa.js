@@ -79,6 +79,11 @@
         mapa.getSource('praias').setData(dados());
       }
       mapa.on('style.load', vestir);
+      /* Com a terra dos mosaicos no ecrã, o contorno leve sai: ao perto não bate
+         certo com a costa. Sem rede nunca sai, e o país continua à vista. */
+      mapa.on('idle', function () {
+        if (mapa.getLayer('contorno') && mapa.querySourceFeatures('base', { sourceLayer: 'earth' }).length) mapa.removeLayer('contorno');
+      });
 
       /* ------------------------------------------------ onde tocaram */
       /* Primeiro a pastilha debaixo do dedo; se não houver, o ponto mais perto

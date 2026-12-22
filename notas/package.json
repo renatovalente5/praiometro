@@ -1,0 +1,12 @@
+{
+  "name": "praiometro-notas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "testar": "node testar.mjs",
+    "publicar": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.139.0"
+  }
+}

@@ -1,0 +1,223 @@
+/* O MAPA DE PORTUGAL no site: o motor (MapLibre) com o desenho do
+   assets/mapa/estilo.js e as praias pintadas com a nota do dia.
+   =============================================================
+   Só se carrega quando há um mapa à vista (≈ 415 KB comprimidos): no computador,
+   depois do cartão; no telemóvel, ao abrir o Mapa. Quem decide o que se mostra é
+   o app.js — aqui só se desenha, se mexe e se diz onde tocaram.
+
+   A PRAIA ESCOLHIDA é HTML por cima do mapa, e não um desenho do motor: é um
+   botão a sério, com o nome e a nota, que se alcança com o teclado. */
+(function () {
+  'use strict';
+
+  var PASTA = '/assets/mapa/';
+  var MOTOR = PASTA + 'maplibre-gl-6.23.1.mjs', TRABALHADOR = PASTA + 'maplibre-gl-6.23.1-worker.mjs';
+  var E = window.EstiloMapa;
+  var motor = null, fronteira = null;
+
+  function carregar() {
+    if (!motor) {
+      motor = import(MOTOR).then(function (m) {
+        m.setWorkerUrl(new URL(TRABALHADOR, location.href).href);
+        return m;
+      });
+      motor.catch(function () { motor = null; });
+      fronteira = fetch(PASTA + 'espanha.json').then(function (r) { return r.json(); });
+    }
+    /* As letras do mapa são desenhadas pelo browser com a Onest da página: o
+       motor tira o peso do NOME da família, e por isso há duas (estilo.css). */
+    var letras = document.fonts ? Promise.all([
+      document.fonts.load('900 14px "Onest Bold"', 'Praia 0123'), document.fonts.load('500 14px "Onest Medium"', 'Évora')
+    ]).catch(function () { }) : null;
+    return Promise.all([motor, fronteira, letras]);
+  }
+
+  /* As pastilhas: uma cápsula com aro e sombra, que o motor estica pelo meio. */
+  function pastilha(cor, aro) {
+    var r = 3, c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = 40 * r; c.height = 32 * r; x.scale(r, r);
+    x.shadowColor = 'rgba(6,30,46,.32)'; x.shadowBlur = 5 * r; x.shadowOffsetY = 1.5 * r;
+    x.fillStyle = aro; x.beginPath(); x.roundRect(3, 3, 34, 25, 12.5); x.fill();
+    x.shadowColor = 'transparent';
+    x.fillStyle = cor; x.beginPath(); x.roundRect(5, 5, 30, 21, 10.5); x.fill();
+    return [x.getImageData(0, 0, c.width, c.height),
+            { pixelRatio: r, stretchX: [[19 * r, 21 * r]], stretchY: [[15 * r, 16 * r]], content: [11 * r, 5 * r, 29 * r, 26 * r] }];
+  }
+
+  function abrir(alvo, o) {
+    return carregar().then(function (tudo) {
+      var ML = tudo[0], espanha = tudo[1];
+      var escuro = !!o.escuro, tipo = o.tipo || 'mar', nota = o.nota || function () { return null; };
+      var margens = o.margens || { top: 24, right: 24, bottom: 24, left: 24 };
+      var vistaDeCasa = o.vista || 'continente';
+      var pronto = false;
+
+      function estilo() {
+        return E.estilo({ escuro: escuro, mosaicos: new URL(o.mosaicos || '/mosaicos/', location.href).href,
+                          espanha: espanha, letra: { forte: 'Onest Bold', media: 'Onest Medium' } });
+      }
+      var mapa = new ML.Map({
+        container: alvo, style: estilo(),
+        bounds: o.centro ? undefined : E.VISTAS[vistaDeCasa], fitBoundsOptions: { padding: margens },
+        center: o.centro, zoom: o.zoom,
+        minZoom: 4.4, maxZoom: 16, maxBounds: [[-37, 29], [1, 47]],
+        dragRotate: false, pitchWithRotate: false, touchPitch: false, rollEnabled: false,
+        attributionControl: false, fadeDuration: 160, interactive: o.interativo !== false,
+        cancelPendingTileRequestsWhileZooming: true,
+        locale: { 'Map.Title': 'Mapa das praias de Portugal' }
+      });
+      if (mapa.touchZoomRotate) mapa.touchZoomRotate.disableRotation();
+      if (mapa.keyboard) mapa.keyboard.disableRotation();
+
+      function dados() { return E.praiasGeo(o.praias, nota, window.Notas.corDe, tipo); }
+      function vestir() {
+        var t = escuro ? E.TEMAS.escuro : E.TEMAS.claro;
+        ['verde', 'amarelo', 'vermelho', 'sem'].forEach(function (k) {
+          var p = pastilha(k === 'sem' ? t.vazio : t[k], t.aro);
+          if (!mapa.hasImage('pastilha-' + k)) mapa.addImage('pastilha-' + k, p[0], p[1]);
+        });
+        mapa.getSource('praias').setData(dados());
+      }
+      mapa.on('style.load', vestir);
+
+      /* ------------------------------------------------ onde tocaram */
+      /* Primeiro a pastilha debaixo do dedo; se não houver, o ponto mais perto
+         num raio de 22 px — um dedo não acerta em 5. */
+      function praiaEm(p) {
+        var c = mapa.queryRenderedFeatures([[p.x - 3, p.y - 3], [p.x + 3, p.y + 3]], { layers: ['pastilhas'] })[0];
+        if (c) return c.properties.i;
+        var R = 22, melhor = null, d = R * R;
+        mapa.queryRenderedFeatures([[p.x - R, p.y - R], [p.x + R, p.y + R]], { layers: ['pontos'] }).forEach(function (f) {
+          var q = mapa.project(f.geometry.coordinates), e = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y);
+          if (e < d) { d = e; melhor = f.properties.i; }
+        });
+        return melhor;
+      }
+      mapa.on('click', function (ev) {
+        var i = praiaEm(ev.point);
+        if (i != null) { if (o.aoTocar) o.aoTocar(i); }
+        else if (o.aoTocarFora) o.aoTocarFora();
+      });
+      var porCima = null;
+      if (matchMedia('(hover: hover)').matches) {
+        mapa.on('mousemove', function (ev) {
+          var f = mapa.queryRenderedFeatures([[ev.point.x - 5, ev.point.y - 5], [ev.point.x + 5, ev.point.y + 5]], { layers: ['pastilhas', 'pontos'] })[0];
+          var i = f ? f.properties.i : null;
+          if (i === porCima) return;
+          porCima = i;
+          mapa.getCanvas().style.cursor = i == null ? '' : 'pointer';
+          etiqueta('sobre', i);
+        });
+        mapa.on('mouseout', function () { porCima = null; etiqueta('sobre', null); });
+      }
+
+      /* ------------------------------------------- a etiqueta com nome */
+      /* Duas: a da praia escolhida, que fica, e a de por onde passa o rato. */
+      var etiquetas = {}, escolhida = null;
+      function etiqueta(qual, i) {
+        var a = etiquetas[qual];
+        if (a) { a.marca.remove(); etiquetas[qual] = null; }
+        if (i == null || (qual === 'sobre' && i === escolhida)) return;
+        var p = o.praias[i], n = nota(i), cor = window.Notas.corDe(n);
+        var deToque = qual === 'escolhida' && o.interativo !== false;
+        var b = document.createElement(deToque ? 'button' : 'div');
+        b.className = 'etiqueta etiqueta--' + (cor || 'sem') + (qual === 'sobre' ? ' etiqueta--sobre' : '');
+        if (deToque) { b.type = 'button'; b.setAttribute('aria-label', p.n + (n == null ? '' : ', nota ' + n) + '. Abrir'); }
+        else b.setAttribute('aria-hidden', 'true');
+        b.innerHTML = '<span class="etiqueta__nome"></span>' + (n == null ? '' : '<b class="pas pas--' + cor + '">' + n + '</b>');
+        b.firstChild.textContent = p.n;
+        if (deToque) b.addEventListener('click', function (ev) { ev.stopPropagation(); if (o.aoAbrir) o.aoAbrir(i); });
+        etiquetas[qual] = { i: i, marca: new ML.Marker({ element: b, anchor: 'bottom', offset: [0, -9], subpixelPositioning: true })
+          .setLngLat([p.lo, p.la]).addTo(mapa) };
+      }
+
+      /* ------------------------------------------------ o que se vê */
+      function margem() { return mapa.getPadding(); }
+      function visiveis() {
+        var c = mapa.getContainer(), W = c.clientWidth, H = c.clientHeight, r = [];
+        for (var i = 0; i < o.praias.length; i++) {
+          var p = o.praias[i];
+          if ((p.m ? 'mar' : 'rio') !== tipo) continue;
+          var q = mapa.project([p.lo, p.la]);
+          if (q.x > 4 && q.y > 4 && q.x < W - 4 && q.y < H - 4) r.push(i);
+        }
+        return r;
+      }
+      function emCasa() {
+        /* «em casa» = o continente cabe inteiro no ecrã, mais ou menos */
+        var b = mapa.getBounds(), v = E.VISTAS.continente;
+        return b.getWest() < v[0][0] + .9 && b.getEast() > v[1][0] - .9 && b.getSouth() < v[0][1] + .7 && b.getNorth() > v[1][1] - .7;
+      }
+      function zona() {
+        var c = mapa.getCenter();
+        return c.lng < -20.5 ? 'acores' : c.lng < -13 ? 'madeira' : 'continente';
+      }
+      var quieto = null;
+      function avisar() {
+        clearTimeout(quieto);
+        quieto = setTimeout(function () { if (o.aoMexer) o.aoMexer({ casa: emCasa(), zona: zona(), zoom: mapa.getZoom() }); }, 60);
+      }
+      mapa.on('moveend', avisar);
+      var eraCasa = null;
+      mapa.on('move', function () {
+        var c = emCasa();
+        if (c !== eraCasa) { eraCasa = c; if (o.aoSair) o.aoSair(c); }
+      });
+
+      function naVista(i, folga) {
+        var p = o.praias[i], q = mapa.project([p.lo, p.la]), c = mapa.getContainer(), m = margens, f = folga == null ? 34 : folga;
+        return q.x > m.left + f && q.x < c.clientWidth - m.right - f && q.y > m.top + f && q.y < c.clientHeight - m.bottom - f;
+      }
+
+      var ctrl = {
+        mapa: mapa,
+        pintar: function (n, novoTipo) {
+          if (n) nota = n;
+          if (novoTipo) tipo = novoTipo;
+          if (mapa.getSource('praias')) mapa.getSource('praias').setData(dados());
+          if (escolhida != null) etiqueta('escolhida', escolhida);
+        },
+        escolher: function (i) { escolhida = i; etiqueta('escolhida', i); etiqueta('sobre', null); },
+        destacar: function (i) { etiqueta('sobre', i); },
+        naVista: naVista,
+        visiveis: visiveis,
+        zona: zona,
+        emCasa: emCasa,
+        irPara: function (i, z) {
+          var p = o.praias[i];
+          mapa.flyTo({ center: [p.lo, p.la], zoom: z || Math.max(9.6, Math.min(mapa.getZoom(), 12.5)), padding: margens, speed: 1.5, curve: 1.35 });
+        },
+        saltar: function (la, lo, z) { mapa.jumpTo({ center: [lo, la], zoom: z }); },
+        irAPonto: function (la, lo, z) { mapa.flyTo({ center: [lo, la], zoom: z || 10, padding: margens, speed: 1.5, curve: 1.35 }); },
+        irACaixa: function (cx, maxZoom) { mapa.fitBounds(cx, { padding: margens, maxZoom: maxZoom || 12, speed: 1.5, curve: 1.35 }); },
+        irAVista: function (v) { mapa.fitBounds(E.VISTAS[v], { padding: margens, speed: 1.6, curve: 1.3 }); },
+        zoom: function (d) { mapa.easeTo({ zoom: mapa.getZoom() + d, duration: 220 }); },
+        margens: function (m) { margens = m; },
+        tema: function (e) { if (e === escuro) return; escuro = e; mapa.setStyle(estilo(), { diff: false }); },
+        medir: function () { mapa.resize(); },
+        aqui: function (la, lo) {
+          if (etiquetas.aqui) etiquetas.aqui.marca.remove();
+          var d = document.createElement('div'); d.className = 'aqui'; d.setAttribute('aria-hidden', 'true');
+          etiquetas.aqui = { marca: new ML.Marker({ element: d }).setLngLat([lo, la]).addTo(mapa) };
+        },
+        fechar: function () { clearTimeout(quieto); mapa.remove(); }
+      };
+      return new Promise(function (ok, mal) {
+        mapa.once('load', function () { pronto = true; avisar(); ok(ctrl); });
+        /* Um erro antes de abrir é não haver mapa (sem WebGL, sem rede). Depois,
+           um mosaico que falha não é assunto de ninguém. */
+        mapa.on('error', function (ev) { if (!pronto && !(ev && ev.sourceId)) mal(ev && ev.error || new Error('mapa')); });
+      });
+    });
+  }
+
+  /* Há WebGL? Pergunta-se antes de descarregar o motor. */
+  function possivel() {
+    try {
+      var c = document.createElement('canvas');
+      return !!(window.WebGL2RenderingContext && c.getContext('webgl2'));
+    } catch (e) { return false; }
+  }
+
+  window.Mapa = { abrir: abrir, possivel: possivel };
+})();

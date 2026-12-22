@@ -27,6 +27,10 @@
   src: url("/assets/fonts/onest.woff2") format("woff2");
   font-weight: 100 900; font-style: normal; font-display: swap;
 }
+/* As mesmas letras, com os nomes que o motor do mapa entende: ele tira o peso
+   do NOME da família («Onest Bold» é pedido a 900, «Onest Medium» a 500). */
+@font-face { font-family: "Onest Bold"; src: url("/assets/fonts/onest.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Onest Medium"; src: url("/assets/fonts/onest.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 
 :root {
   color-scheme: light dark;
@@ -54,16 +58,25 @@
   --dial-on: var(--marca);
   --dial-off: rgba(11, 57, 84, .14);
 
-  /* aliases que o resto do site já usa */
-  --mar: var(--marca);
-  --tinta-mapa: #3c4d58;
+  --mar: var(--marca);     /* o nome que as páginas de texto usam */
+
+  /* a PASTILHA: a nota em ponto pequeno, igual no mapa, nos dias, nas tuas
+     praias e nas listas (as cores são as do assets/mapa/estilo.js) */
+  --pas-verde: #ffb000; --pas-amarelo: #e6cb90; --pas-vermelho: #a9b8c5; --pas-tinta: #0e1b24;
+
+  /* o mapa */
+  --mar-mapa: #cfe3ee;
+  --terra-mapa: #fbfaf7;
+  --mar-ilhas: #bfd8e6;
 
   --raio: 16px;
   --raio-g: 24px;
   --raio-c: 28px;
-  --sombra: 0 1px 2px rgba(14, 27, 36, .05), 0 10px 30px -14px rgba(11, 57, 84, .28);
+  --sombra: 0 1px 2px rgba(14, 27, 36, .04), 0 10px 30px -16px rgba(11, 57, 84, .24);
+  --sombra-alta: 0 2px 6px rgba(14, 27, 36, .06), 0 18px 44px -14px rgba(11, 57, 84, .38);
+  --sombra-mapa: 0 1px 3px rgba(14, 27, 36, .1), 0 8px 22px -10px rgba(11, 57, 84, .4);
   --gutter: clamp(1rem, 4vw, 2rem);
-  --largura: 680px;
+  --largura: 640px;
   --t: .22s cubic-bezier(.2, 0, 0, 1);
 
   --f: "Onest", system-ui, -apple-system, "Segoe UI", "Helvetica Neue", sans-serif;
@@ -84,8 +97,13 @@
     --vermelho: #b7c6d3; --vermelho-luz: #1a2632; --vermelho-icone: #b7c6d3; --vermelho-sol: #7f93a5;
     --dial-on: #ffffff;
     --dial-off: rgba(255, 255, 255, .2);
-    --tinta-mapa: #a9bfcd;
+    --pas-verde: #ffb000; --pas-amarelo: #d0b67e; --pas-vermelho: #7d93a5; --pas-tinta: #0b1a24;
+    --mar-mapa: #071c29;
+    --terra-mapa: #132f3e;
+    --mar-ilhas: #0d2a3a; --terra-ilhas: #2a5469;
     --sombra: 0 1px 2px rgba(0, 0, 0, .4), 0 14px 34px -16px rgba(0, 0, 0, .7);
+    --sombra-alta: 0 2px 6px rgba(0, 0, 0, .4), 0 18px 44px -14px rgba(0, 0, 0, .85);
+    --sombra-mapa: 0 1px 3px rgba(0, 0, 0, .4), 0 8px 22px -10px rgba(0, 0, 0, .8);
   }
 }
 
@@ -136,19 +154,21 @@ a { color: inherit; }
 .resultado:focus, .resultado:focus-visible { outline: none; }
 #principal:focus, #principal:focus-visible { outline: none; }
 
-/* O céu de fundo da marca antiga saiu: a marca nova é calma, e a cor do dia
-   está no sol do mostrador. Se o elemento ainda existir, não se vê. */
-.ceu { display: none; }
+/* ================================================== O ECRÃ, EM DUAS PARTES ==== */
+/* No telemóvel vê-se uma de cada vez (`data-vista` do <body>): o `lado`, que é a
+   página, ou o `grande`, que é o mapa a encher o ecrã com a procura e os dias
+   por cima. No computador estão as duas lado a lado e só o `lado` rola. */
+.app { flex: 1 0 auto; display: flex; flex-direction: column; }
+.lado { flex: 1 0 auto; display: flex; flex-direction: column; width: 100%; max-width: var(--largura); margin: 0 auto; }
+.lado > main { flex: 1 0 auto; display: flex; flex-direction: column; }
+.grande { display: none; }
 
 /* ======================================================= CABEÇALHO ==== */
-.topo {
-  position: relative; max-width: var(--largura); margin: 0 auto;
-  padding: clamp(1rem, 3.5vw, 1.6rem) var(--gutter) 0;
-}
+.topo { position: relative; z-index: 6; padding: clamp(.9rem, 3.5vw, 1.4rem) var(--gutter) 0; }
 /* A conta fica no canto, à altura do logótipo. A caixa existe sempre, com a
    altura reservada, para a página não saltar quando se sabe se há sessão. */
 .conta {
-  position: absolute; z-index: 5; top: clamp(1rem, 3.5vw, 1.6rem); right: var(--gutter);
+  position: absolute; z-index: 5; top: clamp(.9rem, 3.5vw, 1.4rem); right: var(--gutter);
   display: flex; justify-content: flex-end; align-items: center; min-height: 40px;
 }
 .conta--vazia { min-height: 0; }
@@ -172,20 +192,16 @@ a { color: inherit; }
   letter-spacing: -.01em; color: var(--tinta-2); text-wrap: balance;
 }
 @media (min-width: 600px) { .marca__claim { font-size: 18px; padding-left: 64.6px; } }
-/* o logótipo: o arco, o sol e a palavra em contornos */
-.lg-arco { fill: var(--marca); }
-.lg-linha { stroke: var(--marca); }
-.lg-sol { fill: var(--sol); }
 
 /* ========================================================== A CONTA ==== */
 .conta__entrar > summary {
   list-style: none; display: inline-flex; align-items: center; cursor: pointer;
   font-size: .88rem; font-weight: 600; color: var(--tinta);
-  background: var(--carta); border: 1px solid var(--borda); border-radius: 999px;
-  padding: .5rem 1rem; min-height: 40px;
+  background: var(--carta); border: 0; border-radius: 999px;
+  padding: .5rem 1.05rem; min-height: 40px;
 }
 .conta__entrar > summary::-webkit-details-marker { display: none; }
-.conta__entrar > summary:hover, .conta__entrar[open] > summary { border-color: var(--tinta-3); }
+.conta__entrar > summary:hover, .conta__entrar[open] > summary { background: var(--carta-2); }
 .conta__entrar .conta__corpo { width: min(18.5rem, calc(100vw - 2 * var(--gutter))); gap: .6rem; }
 /* Os dois botões seguem as regras de cada marca — a Apple a preto (branco no
    escuro), o Google em branco com o «G» de quatro cores — com a mesma altura,
@@ -213,8 +229,8 @@ a { color: inherit; }
 .conta__corpo {
   position: absolute; top: calc(100% + .5rem); right: 0;
   width: min(17rem, calc(100vw - 2 * var(--gutter)));
-  background: var(--carta); border: 1px solid var(--borda); border-radius: var(--raio-g);
-  box-shadow: var(--sombra); padding: .9rem; display: grid; gap: .5rem; text-align: left;
+  background: var(--carta); border-radius: var(--raio-g);
+  box-shadow: var(--sombra-alta); padding: .9rem; display: grid; gap: .5rem; text-align: left;
 }
 .conta__quem { display: grid; gap: .1rem; font-size: .9rem; word-break: break-word; }
 .conta__quem span { color: var(--tinta-3); font-size: .84rem; }
@@ -270,24 +286,45 @@ a { color: inherit; }
   .painel__accoes .conta__botao { padding: .65rem 1.1rem; }
 }
 
-/* ======================================================== A PROCURA ==== */
-.procura { position: relative; padding: 0 var(--gutter); max-width: var(--largura); margin: 1.3rem auto 0; }
-.procura__caixa {
-  display: flex; align-items: center; gap: .55rem;
-  background: var(--carta); border: 1px solid var(--borda); border-radius: 999px;
-  padding: .4rem .4rem .4rem 1.1rem; box-shadow: var(--sombra);
+/* ======================================================== A PASTILHA ==== */
+/* A nota em ponto pequeno. A mesma forma em todo o lado — no mapa, nos dias,
+   nas tuas praias e nas listas —, para se aprender uma vez. */
+.pas {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  min-width: 2.3em; padding: .16em .5em; border-radius: 99px;
+  font-weight: 800; line-height: 1.3; font-variant-numeric: tabular-nums; letter-spacing: -.01em;
+  background: var(--pas-cor, transparent); color: var(--pas-tinta);
 }
-.procura__caixa:focus-within { border-color: var(--marca); }
+.pas--verde    { --pas-cor: var(--pas-verde); }
+.pas--amarelo  { --pas-cor: var(--pas-amarelo); }
+.pas--vermelho { --pas-cor: var(--pas-vermelho); }
+/* Ainda sem nota: o lugar fica guardado, para nada saltar quando ela chega. */
+.pas:empty::before { content: "\00a0\00a0"; }
+
+/* ======================================================== A PROCURA ==== */
+.procura { position: relative; z-index: 4; padding: 0 var(--gutter); margin-top: 1.15rem; }
+.procura__caixa {
+  display: flex; align-items: center; gap: .5rem;
+  background: var(--carta); border-radius: 999px;
+  padding: .3rem .3rem .3rem 1.1rem; box-shadow: var(--sombra);
+}
+.procura__caixa:focus-within { box-shadow: 0 0 0 2px var(--marca), var(--sombra); }
 .procura__lupa { width: 20px; height: 20px; color: var(--tinta-3); flex: none; }
 .procura__input {
-  flex: 1; min-width: 0; border: 0; background: none; padding: .65rem 0;
-  font-size: 1.05rem; font-weight: 500;
+  flex: 1; min-width: 0; border: 0; background: none; padding: .6rem 0;
+  font-size: 1.06rem; font-weight: 500; -webkit-appearance: none; appearance: none;
 }
 .procura__input::placeholder { color: var(--tinta-3); opacity: 1; }
 .procura__input::-webkit-search-cancel-button { -webkit-appearance: none; }
 .procura__input:focus { outline: none; }
+.procura__limpar {
+  flex: none; width: 44px; height: 44px; margin-right: -.45rem; border: 0; border-radius: 50%; background: none;
+  color: var(--tinta-3); cursor: pointer; display: grid; place-items: center;
+}
+.procura__limpar svg { width: 20px; height: 20px; }
+.procura__limpar:hover { color: var(--tinta); }
 .procura__perto {
-  flex: none; width: 46px; height: 46px; border-radius: 50%; border: 0; cursor: pointer;
+  flex: none; width: 44px; height: 44px; border-radius: 50%; border: 0; cursor: pointer;
   background: var(--marca); color: var(--carta); display: grid; place-items: center;
   transition: transform var(--t), filter var(--t);
 }
@@ -299,193 +336,168 @@ a { color: inherit; }
 
 .sugestoes {
   position: absolute; left: var(--gutter); right: var(--gutter); z-index: 30;
-  margin-top: .5rem; background: var(--carta); border: 1px solid var(--borda);
-  border-radius: var(--raio-g); box-shadow: var(--sombra); overflow: hidden;
-  max-height: min(52vh, 26rem); overflow-y: auto; overscroll-behavior: contain;
-  padding: .35rem;
+  margin-top: .5rem; background: var(--carta);
+  border-radius: var(--raio-g); box-shadow: var(--sombra-alta);
+  max-height: min(62vh, 30rem); overflow-y: auto; overscroll-behavior: contain;
+  padding: .4rem;
 }
 /* Fundo EXPLÍCITO em cada sugestão, e não transparente: o contorno da marcada
    mede-se contra o fundo da vizinha (WCAG 1.4.11, 3:1), e um fundo transparente
    não tem cor nenhuma para comparar. */
 .sugestao {
-  display: flex; align-items: baseline; gap: .6rem; width: 100%;
-  padding: .7rem .8rem; cursor: pointer; border: 0; border-radius: 14px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .7rem;
+  width: 100%; min-height: 56px; padding: .5rem .8rem; cursor: pointer; border-radius: 16px;
   background: var(--carta); text-align: left;
 }
 .sugestao:hover { background: var(--carta-2); }
 .sugestao[aria-selected="true"] { background: var(--carta-2); outline: 2px solid var(--marca); outline-offset: -2px; }
-.sugestao--titulo {
-  cursor: default; font-size: .8rem; font-weight: 700; color: var(--tinta-3); padding: .5rem .8rem .3rem;
-}
+.sugestao--titulo { min-height: 0; cursor: default; padding: .55rem .8rem .25rem; }
 .sugestao--titulo:hover { background: none; }
-.sugestao__nome { font-weight: 600; }
-.sugestao__meta { font-size: .84rem; color: var(--tinta-3); margin-left: auto; white-space: nowrap; }
-/* A nota de hoje em «Mais perto de ti». O lugar fica guardado antes de ela
-   chegar (min-width), para o resto da linha não saltar. */
-.sugestao__nota {
-  display: inline-flex; align-items: center; justify-content: flex-end; gap: .3rem; flex: none;
-  align-self: center; min-width: 3.1rem;
-  font-weight: 800; font-size: 1.02rem; font-variant-numeric: tabular-nums; color: var(--tinta);
-}
-.sugestao__ponto {
-  width: 18px; height: 18px; flex: none; display: grid; place-items: center;
-  color: var(--fav-cor, var(--tinta-3));
-}
-.sugestao__ponto svg { width: 100%; height: 100%; }
-.sugestao__rio {
-  font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--tinta-2); border: 1px solid currentColor; border-radius: 999px; padding: 0 .45em;
-}
-.sugestao__alias { font-size: .84rem; color: var(--tinta-2); }
-.sugestao__alias::before { content: "«"; }
+.sugestao--titulo .sugestao__meta { font-size: .88rem; font-weight: 700; color: var(--tinta-2); }
+.sugestao__nome { grid-column: 1; font-weight: 700; line-height: 1.25; }
+.sugestao__meta { grid-column: 1; font-size: .88rem; color: var(--tinta-3); line-height: 1.3; }
+.sugestao__alias { font-weight: 500; color: var(--tinta-2); }
+.sugestao__alias::before { content: " «"; }
 .sugestao__alias::after { content: "»"; }
-.procura__estado { text-align: center; color: var(--tinta-2); font-size: .92rem; margin-top: .6rem; min-height: 1.4em; }
+.sugestao__nota { grid-column: 2; grid-row: 1 / span 2; font-size: 1rem; }
+.sugestao__mapa { grid-column: 2; grid-row: 1 / span 2; width: 22px; height: 22px; color: var(--tinta-3); }
+.procura__estado { color: var(--tinta-2); font-size: .95rem; padding: .55rem 1.1rem 0; }
+.procura__estado:empty { display: none; }
 
 /* ===================================================== AS TUAS PRAIAS ==== */
-.favoritos { max-width: var(--largura); margin: 1.2rem auto 0; padding: 0 var(--gutter); }
-.favoritos__titulo { font-size: 1.05rem; font-weight: 700; color: var(--tinta); margin-bottom: .45rem; }
+.favoritos { margin-top: .75rem; }
 .favoritos__lista {
-  list-style: none; display: flex; gap: .5rem; overflow-x: auto;
-  padding-block: .3rem;
-  margin: 0 calc(var(--gutter) * -1); padding-inline: var(--gutter);
-  scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter);
-  scrollbar-width: thin; scrollbar-color: var(--tinta-3) transparent;
+  list-style: none; display: flex; gap: .45rem; overflow-x: auto;
+  padding: .25rem var(--gutter); scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter);
+  scrollbar-width: none;
 }
-.favoritos__lista::-webkit-scrollbar { height: 10px; }
-.favoritos__lista::-webkit-scrollbar-track { background: transparent; }
-.favoritos__lista::-webkit-scrollbar-thumb {
-  background: var(--tinta-3); border-radius: 999px; border: 3px solid transparent; background-clip: content-box;
-}
+.favoritos__lista::-webkit-scrollbar { display: none; }
 .fav {
   scroll-snap-align: start;
-  display: inline-flex; align-items: center; gap: .45rem; white-space: nowrap;
-  padding: .5rem .9rem .5rem .6rem; min-height: 44px; cursor: pointer; font: inherit;
-  font-size: .92rem; font-weight: 600; color: var(--tinta);
-  background: var(--carta); border: 1px solid var(--borda); border-radius: 999px;
-  transition: box-shadow var(--t), border-color var(--t);
+  display: inline-flex; align-items: center; gap: .55rem; white-space: nowrap;
+  padding: 0 .5rem 0 1rem; min-height: 44px; cursor: pointer; font: inherit;
+  font-size: .98rem; font-weight: 600; color: var(--tinta);
+  background: var(--carta); border: 0; border-radius: 999px;
+  transition: background var(--t), color var(--t);
 }
-.fav:hover { border-color: var(--tinta-3); }
-.fav[aria-current="true"] { box-shadow: 0 0 0 2px var(--marca); border-color: transparent; }
-.fav__ponto {
-  width: 22px; height: 22px; flex: none; display: grid; place-items: center;
-  color: var(--fav-cor, var(--tinta-3));
+.fav .pas { font-size: .92rem; }
+.fav:hover { background: var(--carta-2); }
+.fav[aria-current="true"] { background: var(--marca); color: var(--carta); }
+.favoritos__aviso { margin: .5rem var(--gutter) 0; font-size: .9rem; color: var(--amarelo); font-weight: 600; }
+
+/* =========================================================== OS DIAS ==== */
+/* Os seis dias numa faixa só, todos à vista e sem arrastar. O escolhido é cheio,
+   e entre os outros há um fio fino. Com uma praia aberta cada dia leva a nota
+   dela, e a semana lê-se de uma vez. */
+.dias {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) repeat(4, minmax(0, 1fr));   /* «Amanhã» é o mais comprido */
+  margin: .7rem var(--gutter) 0; padding: 4px;
+  min-height: 52px; background: var(--carta); border-radius: 22px; box-shadow: var(--sombra);
 }
-.fav__ponto svg { width: 100%; height: 100%; }
-/* A nota de hoje, a seguir ao nome. Duas casas guardadas, para o chip não
-   crescer quando ela chega. */
-.fav__nota, .atalho__nota { font-weight: 800; font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
-.fav__nota:empty, .atalho__nota:empty { min-width: 2ch; }
-.favoritos__aviso { margin-top: .5rem; font-size: .88rem; color: var(--amarelo); font-weight: 600; }
-.fav__rio {
-  font-size: .66rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--tinta-2); border: 1px solid currentColor; border-radius: 999px; padding: 0 .4em; flex: none;
+.dia {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .28rem;
+  min-width: 0; min-height: 44px; padding: .5rem 0; cursor: pointer; font: inherit; color: var(--tinta);
+  background: none; border: 0; border-radius: 18px;
+  transition: background var(--t), color var(--t);
 }
-.fav--verde,    .atalho--verde,    .sugestao__nota--verde    { --fav-cor: var(--verde-icone); }
-.fav--amarelo,  .atalho--amarelo,  .sugestao__nota--amarelo  { --fav-cor: var(--amarelo-icone); }
-.fav--vermelho, .atalho--vermelho, .sugestao__nota--vermelho { --fav-cor: var(--vermelho-icone); }
+.dia + .dia::before {
+  content: ""; position: absolute; left: 0; top: 27%; bottom: 27%; width: 1px; background: var(--borda);
+}
+.dia[aria-selected="true"]::before, .dia[aria-selected="true"] + .dia::before { opacity: 0; }
+.dia[aria-selected="true"] { background: var(--marca); color: var(--carta); }
+@media (hover: hover) { .dia[aria-selected="false"]:hover { background: var(--carta-2); } }
+.dia__nome { font-size: clamp(.78rem, 3.7vw, .95rem); font-weight: 600; line-height: 1.2; letter-spacing: -.01em; }
+.dia .pas { font-size: clamp(.82rem, 3.8vw, .98rem); }
 
 /* ======================================================== RESULTADO ==== */
-.resultado { max-width: var(--largura); margin: 1.3rem auto 0; padding: 0 var(--gutter); }
+.resultado { margin-top: .8rem; padding: 0 var(--gutter); }
 .veredicto {
   background: var(--carta); border-radius: var(--raio-c);
-  padding: clamp(1.15rem, 4.2vw, 1.8rem); box-shadow: var(--sombra);
+  padding: clamp(1.05rem, 4.2vw, 1.5rem); box-shadow: var(--sombra);
   position: relative; text-align: left;
 }
-.veredicto__topo { display: flex; align-items: flex-start; gap: .75rem; }
-.veredicto__ident { flex: 1; min-width: 0; padding-right: 3rem; }
-.veredicto__praia { font-weight: 800; font-size: clamp(1.35rem, 5vw, 1.75rem); letter-spacing: -.025em; line-height: 1.12; text-wrap: balance; }
-.veredicto__dia { color: var(--tinta-2); font-size: .95rem; font-weight: 500; margin-top: .15rem; }
+.veredicto__topo { display: flex; align-items: flex-start; gap: .5rem; }
+.veredicto__ident { flex: 1; min-width: 0; padding-top: .1rem; }
+.veredicto__praia { font-weight: 800; font-size: clamp(1.35rem, 5.6vw, 1.65rem); letter-spacing: -.025em; line-height: 1.14; text-wrap: balance; }
+.veredicto__dia { color: var(--tinta-2); font-size: 1rem; font-weight: 500; margin-top: .15rem; }
 
-/* a estrela: guarda a praia nas tuas praias */
-.estrela {
-  position: absolute; top: clamp(.9rem, 3.4vw, 1.45rem); right: clamp(.9rem, 3.4vw, 1.45rem); z-index: 1;
-  width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer;
+/* a estrela guarda a praia; o ✕ (só no computador) volta à lista */
+.estrela, .fechar {
+  flex: none; width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer;
   background: var(--carta-2); border: 0; border-radius: 50%;
   color: var(--tinta-2); transition: color var(--t), transform var(--t);
 }
 .estrela svg { width: 23px; height: 23px; }
+.fechar svg { width: 19px; height: 19px; }
+.fechar { display: none; }
 .estrela__texto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.estrela:hover { color: var(--tinta); }
+.estrela:hover, .fechar:hover { color: var(--tinta); }
 .estrela[aria-pressed="true"] { color: #b87400; }
 .estrela[aria-pressed="true"] svg { fill: currentColor; }
 @media (prefers-color-scheme: dark) { .estrela[aria-pressed="true"] { color: var(--sol); } }
-.estrela:active { transform: scale(.92); }
+.estrela:active, .fechar:active { transform: scale(.92); }
 
 /* ----------------------------------------------------- O MOSTRADOR ---- */
 /* A peça da marca: os pontos do arco acendem-se até à nota do dia e o sol
-   pousa na nota, na cor do veredicto. A nota e a palavra ficam por baixo do
-   arco. É só para quem vê (aria-hidden): a nota do dia é lida no separador do
-   dia, e a de cada parte no seu bloco. */
-.dial { width: min(100%, 330px); margin: 1rem auto 0; text-align: center; }
+   pousa na nota, na cor do veredicto. É só para quem vê (aria-hidden): a nota
+   do dia é lida no separador do dia, e a de cada parte no seu bloco.
+   Num ecrã baixo encolhe (svh), para a nota e a palavra se verem sem rolar. */
+.dial { width: min(100%, 290px, 41svh); margin: .55rem auto 0; text-align: center; }
 .dial__caixa { position: relative; display: block; }
 .dial__arco { display: block; width: 100%; height: auto; }
 .dial__nota {
   position: absolute; left: 0; right: 0; bottom: 0; transform: translateY(6%);
-  font-size: clamp(3.8rem, 17vw, 5rem); font-weight: 800; line-height: 1;
+  font-size: clamp(3.4rem, min(17vw, 11svh), 4.6rem); font-weight: 800; line-height: 1;
   letter-spacing: -.045em; font-variant-numeric: tabular-nums; color: var(--tinta);
 }
-.dial__palavra {
-  display: inline-flex; align-items: center; gap: .45rem; margin-top: .9rem;
-  font-size: 1.12rem; font-weight: 700; color: var(--tinta);
-}
-.dial__palavra::before {
-  content: ""; width: .68em; height: .68em; border-radius: 50%; background: var(--dial-sol, var(--sol));
-}
+.dial__palavra { display: block; margin-top: .7rem; font-size: 1.25rem; font-weight: 800; letter-spacing: -.015em; line-height: 1.2; color: var(--tinta); }
 .d-on { fill: var(--dial-on); }
 .d-off { fill: var(--dial-off); }
-.d-sol { fill: var(--dial-sol, var(--sol)); }
+.d-sol { fill: var(--dial-sol, var(--sol)); transition: fill .35s linear; }
 body[data-cor="verde"]    { --dial-sol: var(--verde-sol); }
 body[data-cor="amarelo"]  { --dial-sol: var(--amarelo-sol); }
 body[data-cor="vermelho"] { --dial-sol: var(--vermelho-sol); }
 
-/* --------------------------------- a resposta (só no estado partido) --- */
-.veredicto__resposta {
-  margin: .9rem 0 .1rem; font-size: clamp(1.4rem, 6.4vw, 1.8rem);
-  font-weight: 800; line-height: 1.12; letter-spacing: -.02em; color: var(--tinta); text-wrap: balance;
-}
-.veredicto__resposta:empty { display: none; }
-
 /* ------------------------------------------------ as duas partes ------ */
-/* Manhã e tarde, sempre dois blocos com uma fenda real entre eles: aprende-se
-   uma vez e nunca mais surpreende. Cada um abre os seus números. */
-.partes { margin: 1.3rem 0 0; }
+/* Manhã e tarde lado a lado, com a mesma forma todos os dias. Cada uma abre os
+   seus números por baixo, à largura das duas: o <li> não faz caixa
+   (display: contents) e o painel ocupa a segunda linha da grelha. */
+.partes { margin: 1.15rem 0 0; }
 .parte--verde    { --p-cor: var(--verde);    --p-fundo: var(--verde-luz);    --p-icone: var(--verde-icone); }
 .parte--amarelo  { --p-cor: var(--amarelo);  --p-fundo: var(--amarelo-luz);  --p-icone: var(--amarelo-icone); }
 .parte--vermelho { --p-cor: var(--vermelho); --p-fundo: var(--vermelho-luz); --p-icone: var(--vermelho-icone); }
 .parte--semdados { --p-cor: var(--tinta-3);  --p-fundo: var(--carta-2);      --p-icone: var(--tinta-3); }
-.partes__blocos { display: grid; gap: .6rem; list-style: none; padding: 0; }
-.bloco { display: block; padding: 0; min-height: 76px; background: var(--p-fundo); border-radius: var(--raio-g); }
+.partes__blocos { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem; list-style: none; padding: 0; }
+.bloco { display: contents; }
 .bloco__cabeca {
-  display: flex; align-items: center; gap: .8rem;
-  width: 100%; min-height: 76px; padding: .8rem 1rem; margin: 0;
+  grid-row: 1; display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: .5rem;
+  min-width: 0; width: 100%; min-height: 92px; padding: .7rem .85rem .75rem; margin: 0;
   font: inherit; color: inherit; text-align: left;
-  background: none; border: 0; border-radius: var(--raio-g);
+  background: var(--p-fundo); border: 0; border-radius: var(--raio-g);
 }
 button.bloco__cabeca { cursor: pointer; -webkit-tap-highlight-color: transparent; }
-button.bloco__cabeca:focus-visible { outline-offset: -3px; }
-button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%, transparent); }
-.bloco__icone { width: 40px; height: 40px; flex: none; color: var(--p-icone); }
-.bloco__icone svg { width: 100%; height: 100%; display: block; }
-.bloco__texto { display: grid; gap: 0; flex: 1; min-width: 0; }
-.bloco__nome { font-size: .95rem; font-weight: 600; color: var(--tinta-2); line-height: 1.25; }
-.bloco__palavra { font-size: 1.15rem; font-weight: 800; color: var(--p-cor); line-height: 1.2; letter-spacing: -.01em; text-wrap: balance; }
-.bloco__razao { font-size: .9rem; color: var(--tinta-2); line-height: 1.35; }
-.bloco__dir { margin-left: auto; flex: none; display: flex; align-items: center; gap: .35rem; }
-.bloco__nota {
-  font-size: clamp(1.9rem, 8.4vw, 2.3rem); font-weight: 800; line-height: 1;
-  color: var(--tinta); font-variant-numeric: tabular-nums; letter-spacing: -.035em;
-}
-.bloco__seta { width: 18px; height: 18px; color: var(--tinta-2); transition: transform var(--t); }
+button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%, var(--p-fundo)); }
+.bloco__nome { grid-column: 1 / 3; font-size: .98rem; font-weight: 600; color: var(--tinta-2); line-height: 1.25; }
+.bloco__seta { grid-column: 3; justify-self: end; width: 18px; height: 18px; color: var(--tinta-2); transition: transform var(--t); }
 .bloco__seta svg { width: 100%; height: 100%; display: block; }
 [aria-expanded="true"] .bloco__seta { transform: rotate(180deg); }
-.partes__pista { margin-top: .55rem; font-size: .84rem; color: var(--tinta-2); line-height: 1.5; }
-.partes__pista b { color: var(--tinta); font-weight: 700; }
-.bloco__numeros { padding: 0 1rem 1rem; }
+.bloco__icone { width: 30px; height: 30px; color: var(--p-icone); }
+.bloco__icone svg { width: 100%; height: 100%; display: block; }
+.bloco__nota {
+  grid-column: 2 / 4; font-size: 1.95rem; font-weight: 800; line-height: 1.15;
+  color: var(--tinta); font-variant-numeric: tabular-nums; letter-spacing: -.035em;
+}
+.bloco__palavra { grid-column: 1 / 4; font-size: 1rem; font-weight: 700; color: var(--p-cor); line-height: 1.25; letter-spacing: -.01em; }
+.bloco__razao { grid-column: 1 / 4; font-size: .9rem; color: var(--tinta-2); line-height: 1.35; }
+/* A parte do dia que já passou apaga-se: a mesma forma, sem a cor do veredicto. */
+.bloco--passou { --p-cor: var(--tinta-3); --p-fundo: var(--carta-2); --p-icone: var(--tinta-3); }
+.bloco--passou :is(.bloco__nome, .bloco__nota) { color: var(--tinta-3); }
+.bloco__numeros { grid-row: 2; grid-column: 1 / 3; padding: .35rem 1rem .8rem; background: var(--p-fundo); border-radius: var(--raio-g); }
 .nums { list-style: none; padding: 0; margin: 0; }
 .nums__linha {
   display: grid; grid-template-columns: 22px minmax(0, 1fr) auto;
   align-items: baseline; column-gap: .65rem; row-gap: .1rem; padding: .5rem 0;
-  border-top: 1px solid color-mix(in oklab, var(--p-icone) 26%, transparent);
+  border-top: 1px solid color-mix(in oklab, var(--p-icone) 22%, transparent);
 }
 .nums__icone { grid-column: 1; grid-row: 1; width: 22px; height: 22px; color: var(--tinta-2); align-self: center; }
 .nums__icone svg { width: 100%; height: 100%; display: block; }
@@ -501,30 +513,28 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 .nums__mau svg { width: 100%; height: 100%; display: block; }
 .nums__ordem {
   margin-top: .6rem; padding-top: .6rem;
-  border-top: 1px solid color-mix(in oklab, var(--p-icone) 26%, transparent);
+  border-top: 1px solid color-mix(in oklab, var(--p-icone) 22%, transparent);
   font-size: .84rem; color: var(--tinta-2); line-height: 1.45;
 }
 .nums__ordem a { color: var(--tinta); font-weight: 700; text-decoration: underline; }
-.linha--fraco .nums__nome { color: var(--tinta); }
-.bloco--sem-nota .bloco__nota { display: none; }
-.bloco--passou .bloco__nome, .bloco--passou .bloco__nota { color: var(--tinta-3); }
+.nums__linha:first-child { border-top: 0; }
 .partes__sem { font-size: 1.05rem; color: var(--tinta-2); line-height: 1.45; }
 
-.veredicto__sem-mar { margin-top: .9rem; font-size: .82rem; color: var(--tinta-3); line-height: 1.45; }
+.veredicto__sem-mar { margin-top: .9rem; font-size: .9rem; color: var(--tinta-2); line-height: 1.45; }
 .veredicto__sem-mar:empty { display: none; }
 .veredicto__antiga {
-  margin: .7rem 0 0; padding: .55rem .8rem; border-radius: 14px;
-  background: var(--amarelo-luz); color: var(--amarelo); font-size: .88rem; font-weight: 600; line-height: 1.4;
+  margin: .7rem 0 0; padding: .55rem .9rem; border-radius: 16px;
+  background: var(--amarelo-luz); color: var(--amarelo); font-size: .92rem; font-weight: 600; line-height: 1.4;
 }
 
 /* ----------------------------------------------------------- a maré --- */
-.mare { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--borda); }
+.mare { margin-top: 1rem; }
 .mare__svg { display: block; width: 100%; height: 78px; overflow: visible; }
 .mare__janela { fill: var(--tinta); opacity: .06; }
 .mare__area { fill: var(--marca); opacity: .16; }
 .mare__linha { fill: none; stroke: var(--marca); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .mare__ponto { fill: var(--marca); }
-.mare__hora { fill: var(--tinta); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; font-family: var(--f); }
+.mare__hora { fill: var(--tinta); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; font-family: var(--f); }
 @media (forced-colors: active) {
   .mare__linha { stroke: CanvasText; }
   .mare__ponto { fill: CanvasText; }
@@ -533,8 +543,8 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 
 /* ------------------------------------------- o aviso de segurança ---- */
 .veredicto__aviso {
-  margin-top: 1rem; padding: .7rem .9rem; border-radius: 16px;
-  background: var(--amarelo-luz); color: var(--amarelo); font-size: .9rem; font-weight: 600;
+  margin-top: .8rem; padding: .7rem .9rem; border-radius: 16px;
+  background: var(--amarelo-luz); color: var(--amarelo); font-size: .95rem; font-weight: 600;
 }
 .veredicto__aviso--perigo {
   display: flex; gap: .6rem; align-items: flex-start;
@@ -544,125 +554,187 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 .veredicto__aviso-icone { width: 20px; height: 20px; flex: none; margin-top: .1rem; }
 .veredicto__aviso-icone svg { width: 100%; height: 100%; display: block; }
 
-@media (max-width: 360px) {
-  .veredicto { padding: 14px; }
-  .bloco__cabeca { padding: .7rem .8rem; gap: .6rem; }
-  .bloco__icone { width: 36px; height: 36px; }
-  .bloco__palavra { font-size: 1.05rem; }
-  .bloco__numeros { padding: 0 .8rem .8rem; }
-  .nums__linha { padding: .4rem 0; column-gap: .5rem; }
+/* ---------------------------- onde fica, como lá chegar, e a bandeira --- */
+.onde { display: block; position: relative; height: 190px; margin-top: 1rem; border-radius: var(--raio-g); overflow: hidden; background: var(--mar-mapa); }
+.onde__tela { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .35s ease-out; }
+.onde[data-pronto] .onde__tela { opacity: 1; }
+.caminho {
+  display: flex; align-items: center; justify-content: center; gap: .55rem; min-height: 48px; margin-top: .7rem; padding: 0 1rem;
+  background: var(--carta-2); color: var(--tinta); border-radius: 999px; font-weight: 700; text-decoration: none;
 }
-@media (forced-colors: active) {
-  .bloco { background: Canvas; border: 1px solid CanvasText; }
-  .bloco__palavra, .bloco__icone, .bloco__seta, .nums__icone { color: CanvasText; }
-  .nums__linha, .nums__ordem { border-top-color: CanvasText; }
-  .d-on, .d-sol { fill: CanvasText; }
-}
+.caminho svg { width: 20px; height: 20px; }
+.caminho:hover { filter: brightness(.97); }
+.aviso-bandeiras { margin-top: .9rem; font-size: .9rem; color: var(--tinta-2); line-height: 1.45; text-align: center; text-wrap: balance; }
 
-/* =========================================================== OS DIAS ==== */
-/* Seis dias numa fila: o nome, o mostrador pequeno (onze pontos e o sol), a
-   nota e a palavra. No telemóvel a fila rola; no computador cabe toda. */
-.dias {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(5.6rem, 1fr);
-  gap: .5rem; margin-top: .9rem;
-  overflow-x: auto; overscroll-behavior-x: contain;
-  padding: 4px 3px 6px; margin-inline: -3px;
-  scroll-padding-inline: 3px; scroll-snap-type: x proximity;
-  scrollbar-width: thin; scrollbar-color: var(--tinta-3) transparent;
+/* ==================================================== SEM PRAIA ABERTA ==== */
+.vazio { margin-top: .8rem; padding: 0 var(--gutter); }
+/* As melhores do que o mapa mostra (só no computador). */
+.melhores { display: none; }
+.melhores__titulo { font-size: 1.2rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.25; }
+.melhores__zona { font-size: .95rem; font-weight: 500; letter-spacing: 0; color: var(--tinta-3); margin-left: .35rem; }
+.melhores__lista { margin: .45rem -.55rem 0; }
+.melhor {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .8rem;
+  width: 100%; min-height: 62px; padding: .5rem .55rem; border: 0; border-radius: 18px;
+  background: none; text-align: left; cursor: pointer; font: inherit; color: var(--tinta);
 }
-.dias::-webkit-scrollbar { height: 10px; }
-.dias::-webkit-scrollbar-track { background: transparent; }
-.dias::-webkit-scrollbar-thumb { background: var(--tinta-3); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
-.dia {
-  scroll-snap-align: start;
-  display: flex; flex-direction: column; align-items: center; gap: .2rem;
-  padding: .75rem .3rem .7rem; cursor: pointer; font: inherit; color: var(--tinta);
-  /* Uma borda de 2 px a sério (transparente) e o fio de 1 px por fora: a borda é
-     a que o dia escolhido pinta, e as contas de «o texto cabe na célula» da
-     bateria descontam-na. */
-  background: var(--carta); border: 2px solid transparent; border-radius: var(--raio-g);
-  box-shadow: 0 0 0 1px var(--borda);
-  transition: transform var(--t), box-shadow var(--t), background var(--t);
+.melhor:hover { background: var(--carta-2); }
+.melhor__nome { grid-column: 1; font-weight: 700; font-size: 1.05rem; line-height: 1.25; }
+.melhor__onde { grid-column: 1; font-size: .92rem; color: var(--tinta-2); line-height: 1.3; }
+.melhor .pas { grid-column: 2; grid-row: 1 / span 2; font-size: 1.06rem; }
+.melhores__outro {
+  margin-top: .9rem; min-height: 48px; padding: 0 1.3rem; border: 0; border-radius: 999px; cursor: pointer;
+  background: var(--marca); color: var(--carta); font: inherit; font-weight: 700;
 }
-@media (hover: hover) { .dia:hover { transform: translateY(-2px); } }
-.dia[aria-selected="true"] { background: var(--carta-2); border-color: var(--marca); box-shadow: none; }
-.dia__nome { font-size: .9rem; font-weight: 700; color: var(--tinta); }
-.dia__bolha { width: 52px; height: 30px; display: grid; place-items: end center; margin-top: .15rem; }
-.dia__bolha svg { width: 100%; height: auto; display: block; }
-.dia--verde    { --dial-sol: var(--verde-sol);    --dia-cor: var(--verde); }
-.dia--amarelo  { --dial-sol: var(--amarelo-sol);  --dia-cor: var(--amarelo); }
-.dia--vermelho { --dial-sol: var(--vermelho-sol); --dia-cor: var(--vermelho); }
-.dia__nota { font-size: 1.45rem; font-weight: 800; color: var(--tinta); font-variant-numeric: tabular-nums; letter-spacing: -.03em; line-height: 1.1; }
-.dia__palavra {
-  font-size: .78rem; line-height: 1.15; font-weight: 600; color: var(--dia-cor, var(--tinta-2));
-  min-height: 2.3em; display: flex; align-items: flex-start; justify-content: center; text-align: center; text-wrap: balance;
-}
-@media (min-width: 620px) { .dias { grid-auto-columns: 1fr; overflow: visible; } }
+/* Portugal com as notas do dia (só no telemóvel, na primeira visita). */
+.retrato { display: block; position: relative; border-radius: var(--raio-c); overflow: hidden; background: var(--mar-mapa); text-decoration: none; }
+.retrato__terra { position: absolute; right: 2%; top: 50%; transform: translateY(-50%); }
+.retrato__ilhas > span { position: absolute; left: 3%; top: 38%; display: grid; justify-items: center; transform: translateY(-50%); }
+.retrato__ilhas > span + span { top: auto; bottom: 12px; transform: none; }
+.retrato__ilhas i { font-style: normal; font-size: .85rem; font-weight: 600; color: var(--tinta-2); margin-top: -14px; }
+.retrato--mapa { border-radius: 0; height: 100%; }
+.desenho { display: block; }
+.desenho__terra { fill: var(--terra-mapa); }
+.desenho .p { stroke: none; }
+.desenho .p--verde { fill: var(--pas-verde); } .desenho .p--amarelo { fill: var(--pas-amarelo); }
+.desenho .p--vermelho { fill: var(--pas-vermelho); } .desenho .p--sem { fill: none; }
+.desenho .pas { display: inline; }
+.desenho .pas rect { fill: var(--pas-cor); stroke: var(--aro, #fff); stroke-width: 2; }
+.desenho .pas text { fill: var(--pas-tinta); font: 800 13.5px var(--f); text-anchor: middle; }
+@media (prefers-color-scheme: dark) { .desenho { --aro: #0a1f2c; } }
 
-/* ========================================================== ONDE FICA ==== */
-/* O mapa é SVG desenhado no browser a partir de data/mapa.json. Sem mosaicos
-   e sem pedidos a terceiros. O alfinete é o sol da marca. */
-.mapa { margin-top: 1.2rem; }
-.mapa__titulo { font-size: 1.05rem; font-weight: 700; color: var(--tinta); margin-bottom: .5rem; }
-.mapa__tela { background: var(--carta); border-radius: var(--raio-c); overflow: hidden; line-height: 0; box-shadow: var(--sombra); }
-.mapa__tela svg { width: 100%; height: auto; display: block; }
-.m-mar { fill: color-mix(in oklab, var(--marca) 12%, var(--carta)); }
-.m-terra { fill: var(--carta); stroke: color-mix(in oklab, var(--marca) 26%, var(--carta)); stroke-width: .8; stroke-linejoin: round; }
-.m-nome {
-  font-family: var(--f); font-weight: 700; fill: var(--tinta-mapa); text-anchor: middle;
-  paint-order: stroke; stroke: var(--carta); stroke-width: 3px; stroke-linejoin: round;
-}
-.m-halo { fill: var(--sol); opacity: .35; }
-.m-ponto { fill: var(--sol); stroke: var(--marca); stroke-width: 2.5; }
+/* ============================================================= O MAPA ==== */
+.grande__tela { position: absolute; inset: 0; opacity: 0; transition: opacity .35s ease-out; }
+.grande[data-pronto] .grande__tela { opacity: 1; }
+.grande { background: var(--mar-mapa); overflow: hidden; }
+/* O pouco que o motor precisa do seu próprio CSS (em vez dos 70 KB do dele). */
+.maplibregl-map { overflow: hidden; -webkit-tap-highlight-color: transparent; }
+.maplibregl-canvas-container, .maplibregl-canvas { position: absolute; left: 0; top: 0; }
+.maplibregl-canvas-container { width: 100%; height: 100%; }
+.maplibregl-canvas-container.maplibregl-interactive { cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; }
+.maplibregl-canvas-container.maplibregl-interactive:active { cursor: grabbing; }
+.maplibregl-canvas { outline-offset: -4px; border-radius: inherit; }
+.maplibregl-marker { position: absolute; top: 0; left: 0; will-change: transform; }
 
-/* ================================================ O AVISO DAS BANDEIRAS ==== */
-/* Curto, porque a cor do sol já não se confunde com as bandeiras; mas fica,
-   ao pé do veredicto: na praia, quem manda é a bandeira. */
-.aviso-bandeiras {
-  display: flex; align-items: flex-start; gap: .6rem;
-  margin-top: 1rem; padding: .8rem 1rem;
-  background: var(--carta); border-radius: var(--raio-g);
-  font-size: .9rem; color: var(--tinta-2); line-height: 1.45;
+.grande__topo { position: absolute; z-index: 2; left: 14px; top: 14px; display: flex; gap: .5rem; align-items: center; }
+.grande__voltar, .dois, .grande__zoom, .grande__estado { background: var(--carta); box-shadow: var(--sombra-mapa); }
+.grande__voltar {
+  display: inline-flex; align-items: center; gap: .25rem; min-height: 44px; padding: 0 1.05rem 0 .7rem;
+  border: 0; border-radius: 999px; cursor: pointer; font: inherit; font-weight: 700; color: var(--tinta);
 }
-.aviso-bandeiras svg { width: 20px; height: 20px; flex: none; color: var(--tinta-2); margin-top: .1rem; }
-.aviso-bandeiras strong { color: var(--tinta); }
+.grande__voltar svg { width: 20px; height: 20px; }
+.dois { display: inline-flex; padding: 4px; border-radius: 999px; }
+.dois__um { min-height: 36px; min-width: 56px; padding: 0 1rem; border: 0; border-radius: 999px; background: none; cursor: pointer; font: inherit; font-weight: 700; color: var(--tinta-2); transition: background var(--t), color var(--t); }
+.dois__um[aria-checked="true"] { background: var(--marca); color: var(--carta); }
+.grande__zoom { position: absolute; z-index: 2; right: 14px; bottom: 40px; display: none; border-radius: 999px; padding: 4px; }
+.grande__zoom button { display: grid; place-items: center; width: 40px; height: 42px; border: 0; border-radius: 999px; background: none; cursor: pointer; color: var(--tinta); }
+.grande__zoom button:hover { background: var(--carta-2); }
+.grande__zoom svg { width: 20px; height: 20px; }
+.grande__fonte {
+  position: absolute; z-index: 2; right: 14px; bottom: 10px; font-size: .75rem; font-weight: 500; line-height: 1.4;
+  color: var(--tinta-2); text-decoration: none; text-shadow: 0 0 3px var(--mar-mapa), 0 0 3px var(--mar-mapa);
+}
+.grande__fonte:hover { text-decoration: underline; }
+.grande__estado { position: absolute; z-index: 2; left: 50%; bottom: 44px; transform: translateX(-50%); padding: .55rem 1.1rem; border-radius: 999px; font-weight: 600; font-size: .95rem; white-space: nowrap; }
 
-/* ============================================================= VAZIO ==== */
-.vazio { max-width: var(--largura); margin: 1.4rem auto 0; padding: 0 var(--gutter); }
-.vazio__texto { color: var(--tinta-2); font-size: 1rem; }
-/* Com a nota de hoje os cinco atalhos já não cabem numa linha no computador.
-   O tecto da largura faz a quebra ficar três e dois, em vez de quatro e um
-   sozinho; no telemóvel a caixa é mais estreita do que o tecto e nada muda. */
-.vazio__sugestoes { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; max-width: 34rem; }
-.atalho {
-  display: inline-flex; align-items: center; gap: .45rem; white-space: nowrap;
-  border: 1px solid var(--borda); background: var(--carta); border-radius: 999px; color: var(--tinta);
-  padding: .5rem .9rem .5rem .6rem; min-height: 44px; cursor: pointer; font-size: .95rem; font-weight: 600;
-  transition: border-color var(--t), background var(--t);
+/* As ilhas ao lado do continente, como nos mapas de Portugal: cada uma é um
+   botão inteiro, com o desenho, o nome e a melhor nota do dia. */
+.ilhas { position: absolute; z-index: 2; left: 14px; bottom: 14px; display: grid; gap: .5rem; transition: opacity var(--t); }
+.ilhas[hidden] { display: none; }
+.ilha {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .3rem .5rem; padding: .7rem .8rem .65rem .95rem;
+  border: 0; border-radius: 22px; cursor: pointer; font: inherit; color: var(--tinta); text-align: left;
+  background: var(--mar-ilhas); transition: background var(--t);   /* o mar delas, um tom abaixo do outro */
 }
-/* O mesmo desenho dos chips das tuas praias: o ícone do dia e a nota. */
-.atalho__ponto {
-  width: 22px; height: 22px; flex: none; display: grid; place-items: center;
-  color: var(--fav-cor, var(--tinta-3));
+.ilha__desenho { grid-column: 1 / 3; display: grid; place-items: center; }
+.ilha__nome { font-weight: 700; }
+.ilha .desenho__terra { fill: var(--terra-ilhas, var(--terra-mapa)); }
+@media (hover: hover) { .ilha:hover { background: color-mix(in oklab, var(--mar-ilhas) 82%, var(--marca)); } }
+
+/* A praia escolhida no mapa: o nome e a nota, por cima do ponto. */
+.etiqueta {
+  display: inline-flex; align-items: center; gap: .55rem; max-width: min(76vw, 20rem); padding: .32rem .36rem .32rem .95rem; border: 0; border-radius: 999px;
+  background: var(--marca); color: var(--carta); font: 700 .98rem/1.25 var(--f); cursor: pointer; white-space: nowrap;
+  box-shadow: 0 8px 22px -6px rgba(6, 30, 46, .55);
 }
-.atalho__ponto svg { width: 100%; height: 100%; }
-.atalho:hover { border-color: var(--marca); }
+.etiqueta__nome { overflow: hidden; text-overflow: ellipsis; }
+.etiqueta::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 14px; height: 14px; margin-left: -7px; border-radius: 3px; background: inherit; transform: rotate(45deg); z-index: -1; }
+.etiqueta .pas { font-size: .95rem; }
+.etiqueta--sem { padding-right: .95rem; }
+.etiqueta--sobre { pointer-events: none; }
+.aqui { width: 18px; height: 18px; border-radius: 50%; background: #1f7fd6; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(31, 127, 214, .22), 0 1px 5px rgba(0, 0, 0, .3); }
+
+/* ========================================================== A CÁPSULA ==== */
+/* Só no telemóvel. Opaca e do tamanho dos dois desenhos: nada se lê por trás. */
+.capsula {
+  position: fixed; z-index: 20; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  display: flex; gap: 4px; padding: 5px; border-radius: 999px; background: var(--carta); box-shadow: var(--sombra-alta);
+}
+.capsula__um { display: grid; place-items: center; width: 68px; height: 48px; border-radius: 999px; color: var(--tinta-2); transition: background var(--t), color var(--t); }
+.capsula__um svg { width: 26px; height: 26px; }
+.capsula__um[aria-current="page"] { background: var(--marca); color: var(--carta); }
 
 /* ============================================================ RODAPÉ ==== */
-.rodape {
-  max-width: var(--largura); margin: 3rem auto 0;
-  padding: 1.6rem var(--gutter) calc(1.6rem + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--borda);
-}
-.rodape__marca { display: block; height: 24px; width: auto; margin-bottom: 1rem; }
-.rodape__nav { margin-bottom: .9rem; display: flex; gap: .4rem 1.3rem; flex-wrap: wrap; }
+.rodape { margin-top: 1.6rem; padding: 1rem var(--gutter) calc(6.2rem + env(safe-area-inset-bottom, 0px)); }
+.rodape__nav { margin-bottom: .6rem; display: flex; gap: .1rem 1.2rem; flex-wrap: wrap; }
 .rodape__nav a {
-  font-size: .92rem; font-weight: 600; color: var(--tinta);
+  font-size: .95rem; font-weight: 600; color: var(--tinta-2);
   text-decoration: none; display: inline-block; padding: .35rem 0;
 }
-.rodape__nav a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.rodape__nav a:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--tinta); }
 .rodape__fontes { font-size: .82rem; color: var(--tinta-3); line-height: 1.6; }
 .rodape__fontes a { color: inherit; }
+
+/* ===================================================== O TELEMÓVEL, NO MAPA ==== */
+@media (max-width: 999.98px) {
+  body[data-vista="mapa"] { overflow: hidden; }
+  body[data-vista="mapa"] .grande { display: block; position: fixed; inset: 0; z-index: 1; }
+  body[data-vista="mapa"] :is(.topo, .favoritos, .resultado, .vazio, .rodape) { display: none; }
+  /* A procura e os dias ficam por cima do mapa; o resto da coluna deixa passar o dedo. */
+  body[data-vista="mapa"] .app { pointer-events: none; }
+  body[data-vista="mapa"] .grande, body[data-vista="mapa"] :is(.procura__caixa, .sugestoes, .dias) { pointer-events: auto; }
+  body[data-vista="mapa"] .procura { margin-top: calc(.75rem + env(safe-area-inset-top, 0px)); }
+  body[data-vista="mapa"] .procura__estado { width: fit-content; margin: .5rem auto 0; padding: .5rem 1rem; background: var(--carta); border-radius: 999px; box-shadow: var(--sombra-mapa); }
+  body[data-vista="mapa"] .procura__estado:empty { display: none; }
+  body[data-vista="mapa"] .dias { position: relative; z-index: 3; margin-top: .55rem; }
+  body[data-vista="mapa"] :is(.procura__caixa, .dias) { box-shadow: var(--sombra-mapa); }
+  .grande__topo { top: var(--mapa-topo, 140px); left: var(--gutter); }
+  .grande__fonte { right: auto; left: var(--gutter); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); font-size: .7rem; }
+  .grande__estado { bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }
+  .ilhas { left: 8px; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+  .ilha { padding: .45rem .45rem .4rem .6rem; border-radius: 18px; gap: .15rem .3rem; font-size: .82rem; }
+  .ilha .pas { min-width: 0; padding: .12em .42em; }
+  .dois__um { min-width: 0; padding: 0 .75rem; font-size: .95rem; }
+}
+
+/* ======================================================== O COMPUTADOR ==== */
+@media (min-width: 1000px) {
+  body.tem-app { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  .app { display: grid; grid-template-columns: clamp(430px, 33.4vw, 520px) minmax(0, 1fr); height: 100%; min-height: 0; }
+  .lado {
+    --gutter: 1.75rem; max-width: none; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--tinta-3) 45%, transparent) transparent;
+  }
+  .lado > main { flex: 1 0 auto; }
+  .topo { padding-top: 1.75rem; }
+  .conta { top: 1.75rem; }
+  .procura { margin-top: 1.4rem; }
+  .procura__caixa { padding-block: .4rem; }
+  .fechar { display: grid; }
+  /* Com o rato não se arrasta uma tira: as tuas praias quebram de linha. */
+  .favoritos__lista { flex-wrap: wrap; max-height: 11rem; overflow: hidden auto; }
+  .onde { display: none; }
+  .melhores { display: block; margin-top: .9rem; }
+  .retrato { display: none; }
+  .grande { display: block; position: relative; margin: 16px 16px 16px 0; border-radius: 28px; }
+  .grande__topo { left: 16px; top: 16px; }
+  .grande__zoom { display: grid; }
+  .ilhas { left: 16px; bottom: 16px; gap: .6rem; }
+  .capsula { display: none; }
+  .rodape { padding-bottom: 1.4rem; }
+  .rodape__nav { gap: .1rem 1rem; }
+  .rodape__nav a { font-size: .875rem; }
+}
 
 /* =============================================== AS PÁGINAS DE TEXTO ==== */
 .texto {
@@ -686,17 +758,18 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 .texto__pendente { padding: .7rem .9rem; border-radius: var(--raio); background: var(--amarelo-luz); color: var(--amarelo) !important; font-weight: 600; }
 
 /* ============================================================ MOVIMENTO ==== */
-@media (prefers-reduced-motion: no-preference) {
-  .dial .d-sol { transition: cx .6s cubic-bezier(.2, .8, .2, 1), cy .6s cubic-bezier(.2, .8, .2, 1); }
-}
 @media (prefers-reduced-motion: reduce) {
-  .estrela, .bloco__seta, .dia, .fav, .atalho, .procura__perto { transition: none; }
-  .estrela:active, .procura__perto:active { transform: none; }
+  .estrela, .fechar, .bloco__seta, .dia, .fav, .procura__perto, .d-sol, .grande__tela, .onde__tela, .dois__um, .capsula__um { transition: none; }
+  .estrela:active, .fechar:active, .procura__perto:active { transform: none; }
   .procura__perto[aria-busy="true"] { animation: none; opacity: .6; }
 }
 @media (forced-colors: active) {
-  .dia[aria-selected="true"], .fav[aria-current="true"] { outline: 3px solid Highlight; outline-offset: 2px; }
-  .dia, .fav, .veredicto, .atalho { border: 1px solid CanvasText; }
+  .dia[aria-selected="true"], .fav[aria-current="true"], .dois__um[aria-checked="true"], .capsula__um[aria-current="page"] { outline: 3px solid Highlight; outline-offset: -3px; }
+  .dias, .fav, .veredicto, .procura__caixa, .pas, .capsula, .ilha, .grande__voltar, .dois, .etiqueta { border: 1px solid CanvasText; }
+  .bloco__cabeca { border: 1px solid CanvasText; }
+  .bloco__palavra, .bloco__icone, .bloco__seta, .nums__icone { color: CanvasText; }
+  .nums__linha, .nums__ordem { border-top-color: CanvasText; }
+  .d-on, .d-sol { fill: CanvasText; }
 }
 
 /* ===================================== CABEÇALHO DAS PÁGINAS DE TEXTO ==== */

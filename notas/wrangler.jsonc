@@ -1,0 +1,20 @@
+{
+  // As notas de todas as praias (ver src/index.js e LEIA-ME.md).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "praiometro-notas",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-30",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Mais precisas do que a do site (praiometro.pt/*), por isso ganham-lhe.
+  "routes": [
+    { "pattern": "praiometro.pt/notas.json", "zone_name": "praiometro.pt" },
+    { "pattern": "praiometro.pt/notas/*", "zone_name": "praiometro.pt" }
+  ],
+  "triggers": { "crons": ["17 * * * *"] },
+  "limits": { "cpu_ms": 120000 },
+  // Um Worker não lê outro da mesma zona por fetch: a lista de praias vem por esta ligação.
+  "services": [{ "binding": "SITE", "service": "praiometro-site" }],
+  "kv_namespaces": [{ "binding": "KV", "id": "POR_CRIAR" }],
+  "observability": { "enabled": true }
+}

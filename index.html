@@ -50,8 +50,8 @@
     }
   </script>
   <link rel="preconnect" href="https://api.open-meteo.com" />
-  <!-- A api.open-meteo fica em preconnect porque os cinco atalhos existem para
-       serem clicados. A marine-api só é chamada em praias de mar, e por isso
+  <!-- A api.open-meteo fica em preconnect porque abrir uma praia é o que toda a
+       gente vem fazer. A marine-api só é chamada em praias de mar, e por isso
        desce a dns-prefetch: poupa o handshake sem o pagar adiantado. -->
   <link rel="dns-prefetch" href="https://marine-api.open-meteo.com" />
   <link rel="preload" href="/assets/fonts/onest.woff2" as="font" type="font/woff2" crossorigin />
@@ -77,15 +77,22 @@
   ]}
   </script>
 </head>
-<body>
+<body class="tem-app" data-vista="inicio">
   <!-- APONTA PARA O <main>, e não para o resultado. O `#resultado` arranca
        `hidden`, portanto o atalho não levava a lado nenhum — e pior: o Chrome
        passa a contar a navegação sequencial a partir do fragmento, e o Tab
-       seguinte saltava por cima da caixa de procura e dos atalhos, indo direito
-       ao primeiro botão de praia. O único mecanismo de saltar blocos da página
-       tirava o acesso por teclado ao controlo principal. -->
+       seguinte saltava por cima da caixa de procura, indo direito ao primeiro
+       botão de praia. O único mecanismo de saltar blocos da página tirava o
+       acesso por teclado ao controlo principal. -->
   <a class="salta" href="#principal">Saltar para o conteúdo</a>
 
+  <!-- UM ECRÃ, DUAS PARTES: a resposta (`lado`) e o mapa (`grande`).
+       No computador estão lado a lado e a página não rola: só rola a resposta.
+       No telemóvel são o Início e o Mapa, e a cápsula do fundo troca de um para
+       o outro; a procura e os dias são os mesmos nos dois, no mesmo sítio. Quem
+       decide qual se vê é o `data-vista` do <body>. -->
+  <div class="app">
+  <div class="lado" id="lado">
   <header class="topo">
     <!-- A caixa fica sempre, com altura reservada; o que está lá dentro é que
          só aparece quando se sabe se há sessão, para não piscar «Entrar» a
@@ -143,9 +150,12 @@
       <h2 class="visually-hidden" id="procura-t">Escolher uma praia de Portugal</h2>
       <div class="procura__caixa">
         <svg class="procura__lupa" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input class="procura__input" id="procura" type="search" autocomplete="off"
+        <input class="procura__input" id="procura" type="search" autocomplete="off" enterkeyhint="search"
                role="combobox" aria-expanded="false" aria-controls="sugestoes" aria-autocomplete="list"
-               placeholder="Escreve o nome de uma praia…" aria-label="Procurar praia" />
+               placeholder="Praia ou concelho" aria-label="Procurar praia ou concelho" />
+        <button class="procura__limpar" id="limpar" type="button" aria-label="Limpar" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg>
+        </button>
         <button class="procura__perto" id="perto" type="button" title="Usar a minha localização">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11Z"/><circle cx="12" cy="10" r="2.6"/></svg>
           <span class="visually-hidden">Praias perto de mim</span>
@@ -159,153 +169,152 @@
     <!-- Fica sempre visível, também com uma praia aberta: o que se quer dos
          favoritos é saltar entre as nossas praias sem voltar a escrever. -->
     <section class="favoritos" id="favoritos" aria-labelledby="favoritos-t" hidden>
-      <h2 class="favoritos__titulo" id="favoritos-t">As tuas praias</h2>
+      <h2 class="visually-hidden" id="favoritos-t">As tuas praias</h2>
       <ul class="favoritos__lista" id="favoritos-lista"></ul>
       <p class="favoritos__aviso" id="favoritos-aviso" role="status" hidden></p>
     </section>
+
+    <!-- ========================================================= OS DIAS -->
+    <!-- UM SÓ seletor de dias para tudo o que está à vista: o cartão, as tuas
+         praias, a lista, a procura e o mapa. Com uma praia aberta, cada dia leva
+         a nota dela; sem praia, só o nome. -->
+    <div class="dias" id="dias" role="tablist" aria-label="Escolher o dia"></div>
 
     <!-- ================================================== RESULTADO -->
     <section class="resultado" id="resultado" aria-labelledby="resultado-t" tabindex="-1" hidden>
       <h2 class="visually-hidden" id="resultado-t">Previsão para hoje e para os próximos 5 dias</h2>
 
-      <!-- veredicto do dia escolhido -->
-      <!-- É o painel do dia escolhido na tira de baixo. O aria-labelledby é
+      <!-- É o painel do dia escolhido lá em cima. O aria-labelledby é
            actualizado pelo JavaScript sempre que se muda de dia. -->
       <article class="veredicto" id="veredicto" role="tabpanel" aria-labelledby="dia-0" aria-live="polite">
         <div class="veredicto__topo">
           <div class="veredicto__ident">
             <p class="veredicto__praia" id="v-praia"></p>
+            <!-- O concelho e, quando não é hoje, a data: «Portimão · sábado, 26».
+                 «Hoje» não se escreve: está escolhido nos dias, logo acima. -->
             <p class="veredicto__dia" id="v-dia"></p>
-            <!-- Só fala quando os números vieram da reserva, ou seja quando a
-                 rede falhou. Fica ANTES dos blocos de propósito: quem vai ler
-                 um 84 tem de saber que ele é de há três horas antes de o ler,
-                 e não depois. -->
-            <p class="veredicto__antiga" id="v-antiga" hidden></p>
           </div>
           <button class="estrela" id="v-estrela" type="button" aria-pressed="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8Z"/></svg>
             <span class="estrela__texto" id="v-estrela-texto">Guardar</span>
           </button>
+          <!-- Só no computador, onde o cartão está por cima da lista: fecha-o e
+               ela volta. No telemóvel é o Voltar que faz isso. -->
+          <button class="fechar" id="v-fechar" type="button" aria-label="Fechar a praia">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
-        <!-- A RESPOSTA, e só no estado PARTIDO: «De manhã sim, de tarde
-             não.» Fica vazia no estado junto — a palavra vive lá dentro da
-             caixa — e o :empty tira-a do fluxo, sem caixa reservada e sem
-             salto de layout. -->
+        <!-- Só fala quando os números vieram da reserva, ou seja quando a rede
+             falhou. Fica ANTES deles de propósito: quem vai ler um 84 tem de
+             saber que ele é de há três horas antes de o ler, e não depois. -->
+        <p class="veredicto__antiga" id="v-antiga" hidden></p>
+
         <!-- O MOSTRADOR da marca: os pontos acendem-se até à nota do dia e o
              sol pousa nela. Só para quem vê: a nota do dia é lida no separador
              do dia, e a de cada parte no seu bloco. -->
         <div class="dial" id="v-dial" aria-hidden="true"></div>
-        <p class="veredicto__resposta" id="v-resposta"></p>
 
-        <!-- AS DUAS PARTES DO DIA, de uma de duas formas e mais nenhuma:
-               JUNTO   — as duas com a mesma cor: UMA caixa, UM ícone, UMA
-                         palavra, e as duas notas por baixo. ~95 % dos dias.
-               PARTIDO — cores diferentes: dois blocos com uma FENDA real
-                         entre eles, cada um a dizer-se por inteiro.
-             Um bloco ou dois é agrupamento por proximidade — percepção, não
-             interpretação. É o mesmo que faz «casa amarela» ler-se como duas
-             palavras: ninguém o aprendeu e toda a gente o sabe.
-
-             E a lei que atravessa tudo: NENHUM NÚMERO APARECE SEM A SUA
-             PALAVRA AO LADO. É isso que resolve o 76 amarelo encostado ao 73
-             verde — deixa de ser contradição e passa a ser classificação. -->
+        <!-- A MANHÃ E A TARDE, lado a lado e com a mesma forma todos os dias.
+             Cada uma abre os seus números por baixo, à largura toda.
+             A lei que atravessa tudo: NENHUM NÚMERO APARECE SEM A SUA PALAVRA
+             AO LADO. É isso que resolve o 76 encostado ao 73 de outra cor —
+             deixa de ser contradição e passa a ser classificação. -->
         <div class="partes" id="v-partes"></div>
+        <p class="veredicto__aviso" id="v-aviso" hidden></p>
 
-        <!-- A NOTA DO DIA e a FRASE DA RAZÃO sairam daqui a pedido. A nota do
-             dia continua a ver-se, na célula deste dia na tira de baixo; o que
-             cada parte tem contra si continua a ler-se ao abrir os números. -->
         <!-- A MARÉ. Só as horas: os metros desta fonte não se podem mostrar
              (o zero dela é o geóide e o Zero Hidrográfico das tabelas
              portuguesas está ~2,6 m abaixo, e o IH só o publica para uns 16
              portos), e a amplitude é 99,6 % do DIA e 0,3 % da PRAIA — seria a
-             mesma em todas as 1239. A HORA não: espalha-se 39 minutos de norte
-             a sul. A nota por baixo é ESTÁTICA e diz o que a linha NÃO diz. -->
+             mesma em todas. A HORA não: espalha-se 39 minutos de norte a sul. -->
         <div class="mare" id="v-mare" hidden>
-          <!-- A curva é desenhada pelo JavaScript. O `aria-labelledby` aponta
-               para o texto escondido logo a seguir: um desenho que só existe
-               para quem vê não entra neste cartão. -->
           <svg class="mare__svg" id="v-mare-svg" viewBox="0 0 300 78" role="img" aria-labelledby="v-mare-txt"></svg>
-          <!-- Este fica, e não é teimosia: é o nome acessível do desenho, para
-               quem usa leitor de ecrã. Sem ele o SVG fica mudo e o gráfico
-               passa a existir só para quem vê. Não aparece no ecrã. -->
+          <!-- É o nome acessível do desenho, para quem usa leitor de ecrã. Sem
+               ele o SVG fica mudo e o gráfico passa a existir só para quem vê. -->
           <p class="visually-hidden" id="v-mare-txt"></p>
         </div>
-        <p class="veredicto__aviso" id="v-aviso" hidden></p>
         <!-- Só fala quando NÃO há mar: praia de rio, ou um ponto do mapa sem
              dados marinhos. É o que explica a ausência do factor «Água do mar»
-             lá dentro dos números — sem isto, a falta lê-se como avaria. No
-             caso normal fica vazio, e o :empty tira-o do fluxo.
-             A atribuição aos dados, que vivia nesta linha, passou para o rodapé
-             da página: a licença exige que exista e se veja, não que esteja
-             dentro do cartão. -->
+             lá dentro dos números — sem isto, a falta lê-se como avaria. -->
         <p class="veredicto__sem-mar" id="v-sem-mar"></p>
+
+        <!-- ONDE FICA, só no telemóvel: no computador o mapa está ao lado, com a
+             praia marcada. É o mesmo mapa, parado e pequeno, e só se carrega
+             quando se chega lá. Tocar abre o Mapa nesta praia e neste dia. -->
+        <a class="onde" id="onde" href="/mapa/">
+          <span class="onde__tela" id="onde-tela" aria-hidden="true"></span>
+          <span class="visually-hidden">Ver no mapa</span>
+        </a>
+        <a class="caminho" id="v-caminho" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 3.5 3.8 10.4c-.8.3-.7 1.4.1 1.6l6.6 1.5 1.5 6.6c.2.8 1.3.9 1.6.1Z"/></svg>
+          Como lá chegar
+        </a>
+        <!-- Este site usa um veredicto por cores, e as praias portuguesas usam
+             as bandeiras para outra coisa: segurança para nadar. Tem de ser
+             dito ao pé do veredicto, e não no fundo da página. -->
+        <p class="aviso-bandeiras">Não diz se o mar está seguro. Na praia, manda a bandeira.</p>
       </article>
-
-      <!-- os 6 dias -->
-      <div class="dias" id="dias" role="tablist" aria-label="Escolher o dia"></div>
-
-
-      <!-- ================================================= ONDE FICA -->
-      <!-- O contorno é desenhado a partir de /data/mapa.json, que é servido
-           por este site. NÃO se usa um mapa de tiles — Google, Mapbox ou
-           OpenStreetMap — porque cada quadrado desses manda o endereço IP de
-           quem visita para um servidor de outra pessoa, e este site promete
-           no painel do Perfil que «não seguimos ninguém entre sites».
-           O ficheiro só é pedido quando alguém escolhe uma praia. -->
-      <section class="mapa" id="mapa" aria-labelledby="mapa-t" hidden>
-        <h3 class="mapa__titulo" id="mapa-t">Onde fica</h3>
-        <div class="mapa__tela" id="mapa-tela"></div>
-      </section>
-
-      <!-- O aviso das bandeiras estava no rodapé, onde ninguém chega. Este site
-           usa o MESMO semáforo que as praias portuguesas usam para outra coisa
-           — segurança para nadar — e isso tem de ser dito ao pé do veredicto,
-           não no fundo da página. -->
-      <p class="aviso-bandeiras">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>
-        <span>O Praiómetro diz se <strong>vale a pena ir</strong>, não se o mar está seguro.
-        Na praia, manda a bandeira do nadador-salvador.</span>
-      </p>
-
     </section>
 
-    <!-- estado inicial / erro -->
+    <!-- ================================================ SEM PRAIA ABERTA -->
     <section class="vazio" id="vazio">
-      <p class="vazio__texto">Começa por escrever o nome de uma praia — ou carrega no alfinete para usar a tua localização.</p>
-      <!-- Escritos no HTML e não montados pelo JavaScript: eram a última coisa
-           a aparecer e empurravam a página já depois de ela estar à vista.
-           O lugar do ícone e da nota de hoje já vem aqui, vazio: quando a nota
-           chega (app.js, notasDosAtalhos), o botão não muda de tamanho.
-           A chave é a coordenada com 4 casas, a mesma do F.id() — o índice em
-           PRAIAS não existe antes do fetch. -->
-      <div class="vazio__sugestoes" id="atalhos">
-        <button class="atalho" type="button" data-id="41.1765,-8.6936"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Matosinhos</span><span class="atalho__nota" aria-hidden="true"></span></button>
-        <button class="atalho" type="button" data-id="40.6361,-8.7489"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Barra</span><span class="atalho__nota" aria-hidden="true"></span></button>
-        <button class="atalho" type="button" data-id="39.5971,-9.0749"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Nazaré</span><span class="atalho__nota" aria-hidden="true"></span></button>
-        <button class="atalho" type="button" data-id="38.6793,-9.3361"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Carcavelos</span><span class="atalho__nota" aria-hidden="true"></span></button>
-        <button class="atalho" type="button" data-id="37.1157,-8.5362"><span class="atalho__ponto" aria-hidden="true"></span><span class="atalho__nome">Rocha</span><span class="atalho__nota" aria-hidden="true"></span></button>
-      </div>
+      <!-- No computador: as melhores do que o mapa mostra. -->
+      <div class="melhores" id="melhores"></div>
+      <!-- No telemóvel: Portugal com as notas do dia. Tocar abre o Mapa. -->
+      <a class="retrato" id="retrato" href="/mapa/" aria-label="Ver o mapa de Portugal"></a>
     </section>
-
   </main>
 
   <footer class="rodape">
-    <img class="rodape__marca" src="/assets/img/logotipo.svg" alt="Praiómetro" width="195" height="26" />
     <nav class="rodape__nav" aria-label="Páginas do site">
       <a href="/praias/">Todas as praias</a>
       <a href="/metodologia/">Como isto decide</a>
       <a href="/nortada/">A nortada</a>
+      <a href="/privacidade.html">Privacidade</a>
     </nav>
     <p class="rodape__fontes">
       Previsão de <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>,
       com dados marinhos do <abbr title="Deutscher Wetterdienst">DWD</abbr> ·
       praias do <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>
       e da <a href="https://apambiente.pt/agua/aguas-balneares" target="_blank" rel="noopener">Agência Portuguesa do Ambiente</a> ·
-      mapa da <abbr title="Carta Administrativa Oficial de Portugal">CAOP</abbr>,
-      <a href="https://www.dgterritorio.gov.pt" target="_blank" rel="noopener">DGT</a> ·
-      <a href="/privacidade.html">Privacidade</a>
+      mapa do <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>
+      (<a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a>) e da
+      <abbr title="Carta Administrativa Oficial de Portugal">CAOP</abbr>,
+      <a href="https://www.dgterritorio.gov.pt" target="_blank" rel="noopener">DGT</a>
     </p>
   </footer>
+  </div>
+
+  <!-- ========================================================== O MAPA -->
+  <!-- Os mosaicos, as letras e o motor são servidos por este site: abrir o mapa
+       não manda o endereço IP de ninguém para um servidor de outra pessoa. -->
+  <section class="grande" id="mapa" aria-label="Mapa das praias de Portugal">
+    <div class="grande__tela" id="mapa-tela"></div>
+    <div class="grande__topo">
+      <button class="grande__voltar" id="mapa-voltar" type="button" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>
+        Portugal
+      </button>
+      <div class="dois" id="mapa-tipo" role="radiogroup" aria-label="Praias de mar ou de rio">
+        <button class="dois__um" type="button" role="radio" data-tipo="mar" aria-checked="true">Mar</button>
+        <button class="dois__um" type="button" role="radio" data-tipo="rio" aria-checked="false" tabindex="-1">Rio</button>
+      </div>
+    </div>
+    <div class="ilhas" id="ilhas"></div>
+    <p class="grande__estado" id="mapa-estado" role="status" hidden></p>
+    <div class="grande__zoom">
+      <button type="button" data-zoom="1" aria-label="Aproximar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg></button>
+      <button type="button" data-zoom="-1" aria-label="Afastar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+    </div>
+    <a class="grande__fonte" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>
+  </section>
+  </div>
+
+  <!-- No telemóvel: o Início e o Mapa, só com desenhos (os nomes são para quem ouve). -->
+  <nav class="capsula" id="capsula" aria-label="Início e mapa">
+    <a class="capsula__um" href="/" data-vista="inicio" aria-label="Início" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7M6 9.5V19.5h12V9.5"/></svg></a>
+    <a class="capsula__um" href="/mapa/" data-vista="mapa" aria-label="Mapa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.5 3.5 6.5V19.5L9 17.5l6 2 5.5-2V4.5L15 6.5ZM9 4.5v13M15 6.5v13"/></svg></a>
+  </nav>
 
   <!-- Os diálogos vivem aqui, e não dentro do <header>, para não porem um
        <h2>Perfil</h2> e quatro <h3> ANTES do <h1> da página. São chamados só
@@ -369,6 +378,10 @@
 
 
   <script src="/assets/js/modelo.js"></script>
+  <script src="/assets/js/notas.js"></script>
+  <script src="/assets/mapa/desenho.js"></script>
+  <script src="/assets/mapa/estilo.js"></script>
+  <script src="/assets/js/mapa.js"></script>
   <script src="/assets/js/favoritos.js"></script>
   <script src="/assets/js/conta.js"></script>
   <script src="/assets/js/app.js" defer></script>

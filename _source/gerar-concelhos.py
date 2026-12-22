@@ -30,12 +30,13 @@ FONTE = ('https://raw.githubusercontent.com/nmota/caop_GeoJSON/master/'
 CACHE = os.path.join(RAIZ, '_source', 'caop-municipios.geojson')
 DESTINO = os.path.join(RAIZ, '_build', 'dados', 'concelhos.json')
 
-MINUSCULAS = {'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o'}
+MINUSCULAS = {'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'à'}
 
 
 def titulo(s):
-    """«VILA NOVA DE GAIA» -> «Vila Nova de Gaia». O que está entre parênteses
-       fica como está: «Ilha de São Miguel (Açores)» e não «(açores)»."""
+    """«VILA NOVA DE GAIA» -> «Vila Nova de Gaia», «IDANHA-A-NOVA» -> «Idanha-a-Nova».
+       O que está entre parênteses fica como está: «Ilha de São Miguel (Açores)» e
+       não «(açores)»."""
     saida = []
     for i, palavra in enumerate(s.split()):
         entre = palavra.startswith('(')
@@ -43,7 +44,8 @@ def titulo(s):
         if i and nu.lower() in MINUSCULAS and not entre:
             novo = nu.lower()
         else:
-            novo = nu[:1].upper() + nu[1:].lower() if nu.isupper() else nu[:1].upper() + nu[1:]
+            novo = '-'.join(b.lower() if j and b.lower() in MINUSCULAS else b[:1].upper() + (b[1:].lower() if nu.isupper() else b[1:])
+                            for j, b in enumerate(nu.split('-')))
         saida.append(('(' + novo + ')') if entre else novo)
     return ' '.join(saida)
 

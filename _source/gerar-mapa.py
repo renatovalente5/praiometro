@@ -34,12 +34,14 @@ DESTINO = os.path.join(RAIZ, 'data', 'mapa.json')
 TOLERANCIA = 0.003
 CASAS = 3
 
-MINUSCULAS = {'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o'}
+MINUSCULAS = {'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'à'}
 
 
 def titulo(s):
     ps = s.lower().split()
-    return ' '.join(w if i and w in MINUSCULAS else w[:1].upper() + w[1:] for i, w in enumerate(ps))
+    # também dentro dos hífenes: «Idanha-a-Nova»
+    return ' '.join(w if i and w in MINUSCULAS else '-'.join(b if j and b in MINUSCULAS else b[:1].upper() + b[1:]
+                                                             for j, b in enumerate(w.split('-'))) for i, w in enumerate(ps))
 
 
 def douglas_peucker(pontos, tol):

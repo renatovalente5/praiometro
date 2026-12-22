@@ -2368,6 +2368,13 @@
 
   ESCURO.addEventListener('change', function () {
     [mapaGrande, mapaPequeno].forEach(function (m) { if (m) m.tema(ESCURO.matches); });
+    /* O Safari do iPhone pinta a faixa da hora e a da barra dele com a cor do que está
+       preso ao ecrã, e não a relê quando o tema muda: anoitecia com o Mapa aberto e elas
+       ficavam claras. Escondê-lo dois quadros obriga-o a ler outra vez. */
+    if (TELEMOVEL.matches && vista() === 'mapa' && window.CSS && CSS.supports('-webkit-touch-callout', 'none')) {
+      el('mapa').style.visibility = 'hidden';
+      requestAnimationFrame(function () { requestAnimationFrame(function () { el('mapa').style.visibility = ''; }); });
+    }
   });
   /* Rodar o telemóvel, ou encolher a janela até ele: o que está à vista muda de
      mãos, e cada coisa volta a desenhar-se para o seu lugar. */

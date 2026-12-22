@@ -29,16 +29,16 @@
   /* Os nomes do país inteiro, à mão. Os da costa fogem das pastilhas: ficam do
      lado de terra com as praias de mar, e do lado do mar com as de rio. De perto
      entram os dos mosaicos. */
-  var CIDADES = [
-    ['Viana do Castelo', -8.834, 41.694, 'left'], ['Porto', -8.62, 41.15, 'left'], ['Aveiro', -8.65, 40.64, 'left'],
-    ['Figueira da Foz', -8.86, 40.15, 'left'], ['Lisboa', -9.13, 38.74, 'left'], ['Sines', -8.87, 37.956, 'left'],
-    ['Faro', -7.93, 37.03, 'bottom'], ['Bragança', -6.70, 41.806, 'right'], ['Viseu', -7.91, 40.657, 'center'],
+  var CIDADES = [   /* por ordem de quem fica com o lugar */
+    ['Lisboa', -9.13, 38.74, 'left', 'bottom'], ['Porto', -8.62, 41.15, 'left'], ['Faro', -7.93, 37.03, 'bottom'],
+    ['Aveiro', -8.65, 40.64, 'left'], ['Figueira da Foz', -8.86, 40.15, 'left'], ['Sines', -8.87, 37.956, 'left'],
+    ['Viana do Castelo', -8.834, 41.694, 'left'], ['Bragança', -6.70, 41.806, 'right'], ['Viseu', -7.91, 40.657, 'center'],
     ['Castelo Branco', -7.49, 39.823, 'center'], ['Évora', -7.91, 38.571, 'center'], ['Beja', -7.863, 38.015, 'center']
   ];
   var DO_MAR = { left: 'right', bottom: 'top' };
   function cidadesGeo(tipo) {
-    return { type: 'FeatureCollection', features: CIDADES.map(function (c) {
-      return { type: 'Feature', properties: { nome: c[0], lado: tipo === 'rio' && DO_MAR[c[3]] || c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
+    return { type: 'FeatureCollection', features: CIDADES.map(function (c, k) {
+      return { type: 'Feature', properties: { nome: c[0], ordem: k, lado: tipo === 'rio' && DO_MAR[c[3]] || c[3], perto: tipo === 'rio' && DO_MAR[c[3]] || c[4] || c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
     }) };
   }
 
@@ -134,9 +134,22 @@
                    'circle-stroke-width': lin([5.5, porCor(.5, .5, .4, .8), 8, 1.2, 12, 2]) } },
         { id: 'cidades', type: 'symbol', source: 'cidades', maxzoom: 7.6,
           layout: { 'text-field': ['get', 'nome'], 'text-font': [L.media], 'text-size': lin([5, 11, 7, 13]),
-                    'text-anchor': ['get', 'lado'], 'text-justify': 'auto',
-                    'text-offset': ['match', ['get', 'lado'], 'left', ['literal', [2.6, 0]], 'bottom', ['literal', [0, -1.9]], ['literal', [0, 0]]],
-                    'text-max-width': 6, 'text-padding': 4 },
+                    /* Os da costa afastam-se dela o que for preciso para não tocarem nas
+                       pastilhas. O motor da app só guarda um desvio por canto: vão três
+                       cantos, com o desvio a pôr o nome à mesma altura. De perto já se vê
+                       a que margem pertencem, e o nome não se pode afastar da terra. */
+                    'text-variable-anchor-offset': ['step', ['zoom'], ['match', ['get', 'lado'],
+                      'left', ['literal', ['left', [2.6, 0], 'bottom-left', [3.4, .64], 'top-left', [4.2, -.64]]],
+                      'bottom', ['literal', ['bottom', [0, -1.9], 'bottom-left', [-1.2, -2.5], 'bottom-right', [1.2, -3.1]]],
+                      'right', ['literal', ['right', [0, 0], 'bottom-right', [-.8, .64], 'top-right', [-1.6, -.64]]],
+                      'top', ['literal', ['top', [0, 0], 'top-left', [-1.2, .8]]],
+                      ['literal', ['center', [0, 0]]]], 7, ['match', ['get', 'perto'],
+                      'left', ['literal', ['left', [2.4, 0], 'bottom-left', [1.6, -.9], 'top-left', [1.6, .9]]],
+                      'bottom', ['literal', ['bottom', [0, -1.6], 'bottom-right', [0, -1.6], 'bottom-left', [0, -1.6]]],
+                      'right', ['literal', ['right', [-.6, 0], 'bottom-right', [-.4, -.6], 'top-right', [-.4, .6]]],
+                      'top', ['literal', ['top', [0, .6]]],
+                      ['literal', ['center', [0, 0]]]]],
+                    'text-justify': 'auto', 'symbol-sort-key': ['get', 'ordem'], 'text-max-width': 6, 'text-padding': 4 },
           paint: { 'text-color': t.nome, 'text-halo-color': t.halo, 'text-halo-width': 1.4 } },
         { id: 'nomes', type: 'symbol', source: 'base', 'source-layer': 'places', minzoom: 7.6,
           filter: ['all', ['>=', ['get', 'population_rank'], ['step', ['zoom'], 9, 9, 8, 10, 7, 11, 6, 12, 4, 13, 0]],

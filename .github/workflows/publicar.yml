@@ -222,6 +222,7 @@ jobs:
                    /assets/css/texto.css /manifest.webmanifest \
                    /assets/js/mapa.js /assets/mapa/estilo.js \
                    /assets/mapa/maplibre-gl-6.23.1.mjs /assets/mapa/maplibre-gl-6.23.1-worker.mjs \
+                   /assets/mapa/letras/forte/0-255.pbf /assets/mapa/letras/media/8192-8447.pbf \
                    /mosaicos/0/0/0.pbf /mosaicos/9/243/197.pbf /mosaicos/13/3898/3075.pbf; do
             c=$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 20 "https://praiometro.pt$u")
             echo "  $u -> $c"

@@ -29,3 +29,32 @@ gzip -9 -n mosaicos.tar && shasum -a 256 mosaicos.tar.gz && wc -l < lista.txt
 
 Depois: Release nova (`gh release create mosaicos-AAAA-MM mosaicos.tar.gz`), e o endereço, a impressão digital, o
 tamanho e o número de ficheiros no `_build/dados/mosaicos.json`. A Release antiga fica, para se poder voltar atrás.
+
+## As letras do mapa da app
+
+O browser desenha os nomes do mapa com a Onest da página. A app não: o motor nativo pede a letra em ficheiros próprios
+(`/assets/mapa/letras/{forte,media}/{intervalo}.pbf`, a Onest ExtraBold e a Medium, 560 KB). Só se refazem se a letra
+mudar ou se aparecer um nome com caracteres de outro intervalo. Numa pasta qualquer, `npm install fontnik` e:
+
+```bash
+node letras.mjs saida "forte=$REPO/movel/assets/fonts/Onest-ExtraBold.ttf" "media=$REPO/movel/assets/fonts/Onest-Medium.ttf"
+```
+
+com este `letras.mjs`:
+
+```js
+import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module';
+const fontnik = createRequire(import.meta.url)('fontnik');
+const [,, pasta, ...pares] = process.argv;
+const INTERVALOS = [0, 256, 512, 768, 1536, 7680, 8192].map((a) => [a, a + 255]);
+for (const par of pares) {
+  const [nome, ttf] = par.split('=');
+  const font = fs.readFileSync(ttf);
+  fs.mkdirSync(path.join(pasta, nome), { recursive: true });
+  for (const [start, end] of INTERVALOS) {
+    const pbf = await new Promise((ok, mal) => fontnik.range({ font, start, end }, (e, r) => e ? mal(e) : ok(r)));
+    fs.writeFileSync(path.join(pasta, nome, `${start}-${end}.pbf`), pbf);
+    console.log(nome, start, end, pbf.length);
+  }
+}
+```

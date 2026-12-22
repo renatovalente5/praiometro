@@ -233,6 +233,10 @@ fs.writeFileSync(path.join(SAIDA, '_headers'), `/mosaicos/*
 
 /assets/mapa/maplibre-gl-*
   Cache-Control: public, max-age=31536000, immutable
+
+/assets/mapa/letras/*
+  Content-Type: application/x-protobuf
+  Cache-Control: public, max-age=2592000, stale-while-revalidate=31536000
 `);
 conta.n++;
 
@@ -360,6 +364,7 @@ if (intrusos.length) {
 for (const obrigatorio of ['CNAME', 'index.html', 'robots.txt', 'sitemap.xml', 'sw.js', '_redirects', '_headers', 'mapa/index.html',
                            'assets/css/estilo.css', 'assets/css/texto.css',
                            'assets/mapa/maplibre-gl-6.23.1.mjs', 'assets/mapa/maplibre-gl-6.23.1-worker.mjs',
+                           'assets/mapa/letras/forte/0-255.pbf', 'assets/mapa/letras/media/0-255.pbf',
                            'data/praias.json', 'data/mapa.json', 'metodologia/index.html',
                            'nortada/index.html', 'praias/index.html',
                            'praias/norte/index.html', 'praias/algarve/index.html',

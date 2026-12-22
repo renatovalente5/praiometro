@@ -34,7 +34,9 @@ tamanho e o número de ficheiros no `_build/dados/mosaicos.json`. A Release anti
 
 O browser desenha os nomes do mapa com a Onest da página. A app não: o motor nativo pede a letra em ficheiros próprios
 (`/assets/mapa/letras/{forte,media}/{intervalo}.pbf`, a Onest ExtraBold e a Medium, 560 KB). Só se refazem se a letra
-mudar ou se aparecer um nome com caracteres de outro intervalo. Numa pasta qualquer, `npm install fontnik` e:
+mudar ou se aparecer um nome com caracteres de outro intervalo. Tal como as pastilhas, vão dentro da app (o
+`movel/scripts/pecas-do-mapa.cjs` junta-as em cada `npm install`), e o endereço do site é o recurso para quando ela não as
+consegue escrever no telemóvel. Numa pasta qualquer, `npm install fontnik` e:
 
 ```bash
 node letras.mjs saida "forte=$REPO/movel/assets/fonts/Onest-ExtraBold.ttf" "media=$REPO/movel/assets/fonts/Onest-Medium.ttf"

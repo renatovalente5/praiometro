@@ -2123,7 +2123,8 @@ def _():
 # mesmas notas, o mesmo dia e o mesmo Mar | Rio.
 _DESENHO = r"""(function(){ var r = document.querySelector('#mapa-tela .retrato--mapa'); if(!r) return null; var b = r.getBoundingClientRect(), m = document.getElementById('mapa').getBoundingClientRect();
   var v = function(s){ var e = document.querySelector(s); return !!e && !!e.getClientRects().length; };
-  return {terra: r.querySelectorAll('svg path').length, notas: [].map.call(r.querySelectorAll('.retrato__terra .pas text'), function(t){ return +t.textContent; }), dentro: b.left >= m.left - 1 && b.right <= m.right + 1 && b.top >= m.top - 1 && b.bottom <= m.bottom + 1 && b.height > 230,
+  return {terra: r.querySelectorAll('svg path').length, notas: [].map.call(r.querySelectorAll('.retrato__terra .pas text'), function(t){ return +t.textContent; }),
+    onde: [].map.call(r.querySelectorAll('.retrato__terra .pas'), function(p){ return p.getAttribute('transform') + p.textContent; }).sort().join(), dentro: b.left >= m.left - 1 && b.right <= m.right + 1 && b.top >= m.top - 1 && b.bottom <= m.bottom + 1 && b.height > 230,
     ilhas: v('#ilhas'), zoom: v('.grande__zoom'), tipo: v('#mapa-tipo'), sai: [].some.call(r.querySelectorAll('.pas'), function(p){ var q = p.getBoundingClientRect(); return q.left < m.left || q.right > m.right || q.top < m.top || q.bottom > m.bottom; })}; })()"""
 
 
@@ -2142,7 +2143,8 @@ def _():
         rio = {nota(f, p['id'], 1) for p in PRAIAS if not p['m']}
         clicar(c, '#dia-1')
         r1 = c.js(_DESENHO)
-        ver(r['notas'] != d['notas'] and r1['notas'] != r['notas'] and set(r1['notas']) <= rio, '%s: «Rio» e o dia mudam-lhe as notas' % rot, '%s: o desenho disse %s, em «Rio» %s e amanhã %s' % (rot, d['notas'], r['notas'], r1['notas']))
+        # Pelo lugar e não só pelo número: as doze melhores de rio, hoje e amanhã, podem ser as mesmas doze notas em praias diferentes.
+        ver(r['onde'] != d['onde'] and r1['onde'] != r['onde'] and set(r1['notas']) <= rio, '%s: «Rio» e o dia mudam-lhe as notas' % rot, '%s: o desenho disse %s, em «Rio» %s e amanhã %s' % (rot, d['notas'], r['notas'], r1['notas']))
         if c.movel:
             # Aqui não há mapa para levar até à praia: escolher uma tem de dar
             # nalguma coisa, e o alfinete também.

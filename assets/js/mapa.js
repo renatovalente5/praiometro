@@ -13,7 +13,11 @@
   var PASTA = '/assets/mapa/';
   var MOTOR = PASTA + 'maplibre-gl-6.23.1.mjs', TRABALHADOR = PASTA + 'maplibre-gl-6.23.1-worker.mjs';
   var E = window.EstiloMapa;
-  var motor = null, fronteira = null;
+  var motor = null, ficheiros = null;
+
+  function ler(nome) {
+    return fetch(PASTA + nome).then(function (r) { if (!r.ok) throw new Error(nome); return r.json(); });
+  }
 
   function carregar() {
     if (!motor) {
@@ -21,32 +25,27 @@
         m.setWorkerUrl(new URL(TRABALHADOR, location.href).href);
         return m;
       });
-      motor.catch(function () { motor = null; });
-      fronteira = fetch(PASTA + 'espanha.json').then(function (r) { return r.json(); });
+      ficheiros = Promise.all([ler('espanha.json'), ler('terras.json')]);
+      Promise.all([motor, ficheiros]).catch(function () { motor = null; });
     }
     /* As letras do mapa são desenhadas pelo browser com a Onest da página: o
        motor tira o peso do NOME da família, e por isso há duas (estilo.css). */
     var letras = document.fonts ? Promise.all([
       document.fonts.load('900 14px "Onest Bold"', 'Praia 0123'), document.fonts.load('500 14px "Onest Medium"', 'Évora')
     ]).catch(function () { }) : null;
-    return Promise.all([motor, fronteira, letras]);
+    return Promise.all([motor, ficheiros, letras]);
   }
 
-  /* As pastilhas: uma cápsula com aro e sombra, que o motor estica pelo meio. */
   function pastilha(cor, aro) {
-    var r = 3, c = document.createElement('canvas'), x = c.getContext('2d');
-    c.width = 40 * r; c.height = 32 * r; x.scale(r, r);
-    x.shadowColor = 'rgba(6,30,46,.32)'; x.shadowBlur = 5 * r; x.shadowOffsetY = 1.5 * r;
-    x.fillStyle = aro; x.beginPath(); x.roundRect(3, 3, 34, 25, 12.5); x.fill();
-    x.shadowColor = 'transparent';
-    x.fillStyle = cor; x.beginPath(); x.roundRect(5, 5, 30, 21, 10.5); x.fill();
-    return [x.getImageData(0, 0, c.width, c.height),
-            { pixelRatio: r, stretchX: [[19 * r, 21 * r]], stretchY: [[15 * r, 16 * r]], content: [11 * r, 5 * r, 29 * r, 26 * r] }];
+    var P = window.EstiloMapa.PASTILHA, r = P.opcoes.pixelRatio, c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = P.largura * r; c.height = P.altura * r;
+    window.EstiloMapa.pastilha(x, cor, aro);
+    return [x.getImageData(0, 0, c.width, c.height), P.opcoes];
   }
 
   function abrir(alvo, o) {
     return carregar().then(function (tudo) {
-      var ML = tudo[0], espanha = tudo[1];
+      var ML = tudo[0], espanha = tudo[1][0], terras = tudo[1][1];
       var escuro = !!o.escuro, tipo = o.tipo || 'mar', nota = o.nota || function () { return null; };
       var margens = o.margens || { top: 24, right: 24, bottom: 24, left: 24 };
       var vistaDeCasa = o.vista || 'continente';
@@ -54,7 +53,7 @@
 
       function estilo() {
         return E.estilo({ escuro: escuro, mosaicos: new URL(o.mosaicos || '/mosaicos/', location.href).href,
-                          espanha: espanha, letra: { forte: 'Onest Bold', media: 'Onest Medium' } });
+                          espanha: espanha, terras: terras, letra: { forte: 'Onest Bold', media: 'Onest Medium' } });
       }
       var mapa = new ML.Map({
         container: alvo, style: estilo(),
@@ -76,6 +75,10 @@
           var p = pastilha(k === 'sem' ? t.vazio : t[k], t.aro);
           if (!mapa.hasImage('pastilha-' + k)) mapa.addImage('pastilha-' + k, p[0], p[1]);
         });
+        ['icon-opacity', 'text-opacity'].forEach(function (k) {
+          mapa.setPaintProperty('pastilhas', k, ['case', ['boolean', ['feature-state', 'etiqueta'], false], 0, 1]);
+        });
+        tapadas = []; tapar();
         mapa.getSource('praias').setData(dados());
       }
       mapa.on('style.load', vestir);
@@ -118,8 +121,18 @@
 
       /* ------------------------------------------- a etiqueta com nome */
       /* Duas: a da praia escolhida, que fica, e a de por onde passa o rato. */
-      var etiquetas = {}, escolhida = null;
-      function etiqueta(qual, i) {
+      var etiquetas = {}, escolhida = null, tapadas = [];
+      /* A praia com etiqueta não mostra a pastilha: a nota já lá está. Fica o
+         ponto, para onde a etiqueta aponta. */
+      function tapar() {
+        function por(sim) { return function (i) { mapa.setFeatureState({ source: 'praias', id: i }, { etiqueta: sim }); }; }
+        if (!mapa.getSource('praias')) return;
+        tapadas.forEach(por(false));
+        tapadas = [etiquetas.escolhida, etiquetas.sobre].filter(Boolean).map(function (a) { return a.i; });
+        tapadas.forEach(por(true));
+      }
+      function etiqueta(qual, i) { mudarEtiqueta(qual, i); tapar(); }
+      function mudarEtiqueta(qual, i) {
         var a = etiquetas[qual];
         if (a) { a.marca.remove(); etiquetas[qual] = null; }
         if (i == null || (qual === 'sobre' && i === escolhida)) return;

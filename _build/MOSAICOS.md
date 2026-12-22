@@ -59,13 +59,25 @@ for (const par of pares) {
 }
 ```
 
+## Os nomes das terras
+
+`assets/mapa/terras.json` tem a sede de cada concelho com praias (210) e o lado para onde vai o nome, sempre para dentro
+da terra: na costa, o nome por cima da terra ficava debaixo das pastilhas e desaparecia. Refaz-se com a base nova, ou se
+a lista de praias ganhar um concelho:
+
+```bash
+node _build/terras.mjs z13.pmtiles
+```
+
+Se um nome cair no mar ou na outra margem de um rio, emenda-se no `LADO` do `_build/terras.mjs`.
+
 ## As pastilhas do mapa da app
 
-No site a pastilha da nota é desenhada em canvas (`pastilha()`, no `assets/js/mapa.js`). O motor nativo não tem canvas e
-pede-as num «sprite»: `/assets/mapa/pastilhas/{claro,escuro}[@2x].{png,json}`. São as mesmas, a 3x, com os mesmos sítios
-por onde esticam (`stretchX`, `stretchY`, `content`), para o nome da praia caber lá dentro sem deformar as pontas. O `@2x`
-e o nome simples são o mesmo ficheiro (o motor escolhe pelo ecrã, e o `pixelRatio` do JSON diz que é a 3x). Só se refazem
-se mudar a forma da pastilha ou uma cor dos `TEMAS` do `estilo.js`:
+A pastilha da nota está desenhada num só sítio, a função `pastilha()` do `assets/mapa/estilo.js`. O site desenha-a em
+canvas ao abrir o mapa; o motor nativo da app não tem canvas e pede-a num «sprite»:
+`/assets/mapa/pastilhas/{claro,escuro}[@2x].{png,json}`. São as mesmas, a 3x, com o mesmo sítio por onde esticam ao
+levar o nome da praia (`stretchX`, `content`). O `@2x` e o nome simples são o mesmo ficheiro (o motor escolhe pelo ecrã, e
+o `pixelRatio` do JSON diz que é a 3x). Só se refazem se mudar a pastilha ou uma cor dos `TEMAS` do `estilo.js`:
 
 ```bash
 node _build/pastilhas.mjs

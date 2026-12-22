@@ -47,11 +47,26 @@
   function porCor(v, a, x, s) { return ['match', ['get', 'c'], 'verde', v, 'amarelo', a, 'vermelho', x, s]; }
   var DE_PERTO = 11.6;   /* a partir daqui a pastilha leva o nome da praia */
 
+  /* A pastilha: uma cápsula com aro e sombra. O site desenha-a numa tela e o
+     _build/pastilhas.mjs no ficheiro da app. O motor só a estica, pelo meio,
+     quando leva o nome: mais estreita do que isto, a sombra somava-se na junta
+     e via-se um risco. */
+  var PASTILHA = { largura: 40, altura: 32, opcoes: { pixelRatio: 3, stretchX: [[57, 63]], content: [36, 0, 84, 96] } };
+  function pastilha(x, cor, aro) {
+    x.scale(3, 3);
+    x.shadowColor = 'rgba(6,30,46,.32)'; x.shadowBlur = 3.6 * 3; x.shadowOffsetY = 1.2 * 3;
+    x.fillStyle = aro; x.beginPath(); x.roundRect(4, 3, 32, 24, 12); x.fill();
+    x.shadowColor = 'transparent';
+    x.fillStyle = cor; x.beginPath(); x.roundRect(6, 5, 28, 20, 10); x.fill();
+  }
+
   /* `o`: { escuro, mosaicos (endereço com a barra do fim), espanha (endereço
-     ou GeoJSON), letra: { forte, media } } e, só na app, glyphs, sprite (as
-     letras e as pastilhas em ficheiro) e praias (o GeoJSON com que abre) */
+     ou GeoJSON), terras (o terras.json), letra: { forte, media } } e, só na app,
+     glyphs, sprite (as letras e as pastilhas em ficheiro) e praias (o GeoJSON
+     com que abre) */
   function estilo(o) {
     var t = o.escuro ? TEMAS.escuro : TEMAS.claro, L = o.letra;
+    var terras = o.terras || [];
     var tipo = function () { return ['==', ['geometry-type'], 'Polygon']; };
     var s = {
       version: 8,
@@ -59,6 +74,8 @@
         base: { type: 'vector', tiles: [o.mosaicos + '{z}/{x}/{y}.pbf'], minzoom: 0, maxzoom: 13, bounds: [-32.5, 31.5, 3, 47] },
         contorno: { type: 'geojson', data: raiz.Desenho.terra() },
         espanha: { type: 'geojson', data: o.espanha },
+        terras: { type: 'geojson', data: { type: 'FeatureCollection', features: terras.map(function (x) {
+          return { type: 'Feature', geometry: { type: 'Point', coordinates: [x[1], x[2]] }, properties: { nome: x[0], lado: x[3], mar: x[4], peso: x[5] } }; }) } },
         cidades: { type: 'geojson', data: { type: 'FeatureCollection', features: CIDADES.map(function (c) {
           return { type: 'Feature', properties: { nome: c[0], lado: c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
         }) } },
@@ -116,23 +133,42 @@
                     'text-max-width': 6, 'text-padding': 4 },
           paint: { 'text-color': t.nome, 'text-halo-color': t.halo, 'text-halo-width': 1.4 } },
         { id: 'nomes', type: 'symbol', source: 'base', 'source-layer': 'places', minzoom: 7.6,
-          filter: ['>=', ['get', 'population_rank'], ['step', ['zoom'], 9, 9, 8, 10, 7, 11, 6, 12, 4, 13, 0]],
+          filter: ['all', ['>=', ['get', 'population_rank'], ['step', ['zoom'], 9, 9, 8, 10, 7, 11, 6, 12, 4, 13, 0]],
+                   ['!', ['in', ['get', 'name'], ['literal', terras.map(function (x) { return x[0]; })]]]],
           layout: { 'text-field': ['get', 'name'], 'text-font': [L.media], 'text-size': lin([7.6, 11.5, 11, 13, 14, 15]),
-                    'text-padding': 10, 'symbol-sort-key': ['-', 0, ['get', 'population_rank']], 'text-max-width': 7 },
+                    'text-variable-anchor': ['center', 'bottom', 'right', 'left', 'top'], 'text-radial-offset': 1.5, 'text-justify': 'auto',
+                    'text-padding': 8, 'symbol-sort-key': ['-', 0, ['get', 'population_rank']], 'text-max-width': 7 },
           paint: { 'text-color': t.nome, 'text-halo-color': t.halo, 'text-halo-width': 1.4,
                    'text-opacity': ['case', ['boolean', ['get', 'fora'], false], 0, 1] } },
         /* As pastilhas: a nota e, de perto, também o nome. Quando duas se tocam
            fica a melhor (symbol-sort-key), e a outra continua em ponto. */
         { id: 'pastilhas', type: 'symbol', source: 'praias', filter: ['!=', ['get', 'n'], null],
-          layout: { 'icon-image': ['concat', 'pastilha-', ['get', 'c']], 'icon-text-fit': 'both', 'text-font': [L.forte],
+          layout: { 'icon-image': ['concat', 'pastilha-', ['get', 'c']], 'icon-text-fit': ['step', ['zoom'], 'none', DE_PERTO, 'width'],
+                    /* as letras em ficheiro (a app) assentam mais acima do que as que o browser desenha */
+                    'icon-offset': [0, o.glyphs ? 0 : 1.8], 'text-font': [L.forte],
                     'text-field': ['step', ['zoom'], ['to-string', ['get', 'n']], DE_PERTO,
                                    ['concat', ['get', 'nome'], '  ', ['to-string', ['get', 'n']]]],
                     'text-size': ['step', ['zoom'], porCor(13.5, 13, 11.5, 11.5), DE_PERTO, 12.5], 'text-max-width': 40,
                     'symbol-sort-key': ['-', 0, ['get', 'n']], 'symbol-z-order': 'source',
-                    'icon-padding': lin([5.5, 9, 7, 5, 9, 3]), 'text-padding': lin([5.5, 9, 7, 5, 9, 3]) },
+                    'icon-padding': lin([5.5, 7.5, 7, 3.5, 9, 1.5]), 'text-padding': 0 },
           paint: { 'text-color': t.numero } }
       ])
     };
+    /* As sedes dos concelhos com praias (_build/terras.mjs): por cima das outras
+       terras e por baixo das pastilhas, que têm sempre o lugar. O nome vai para o
+       lado de dentro da costa e, se aí não couber, para um dos cantos do mesmo
+       lado. O motor não deixa escolher os lados terra a terra: uma camada por lado. */
+    var LADOS = { n: ['bottom', 'bottom-right', 'bottom-left'], s: ['top', 'top-right', 'top-left'],
+                  e: ['left', 'bottom-left', 'top-left'], o: ['right', 'bottom-right', 'top-right'], '': ['center', 'bottom', 'top', 'left', 'right'] };
+    Object.keys(LADOS).forEach(function (l) {
+      s.layers.splice(s.layers.length - 1, 0,
+        { id: 'terras-' + (l || 'c'), type: 'symbol', source: 'terras', minzoom: 7.6,
+          filter: ['all', ['==', ['get', 'lado'], l], ['any', ['==', ['get', 'mar'], 1], ['>=', ['zoom'], 9]]],
+          layout: { 'text-field': ['get', 'nome'], 'text-font': [L.media], 'text-size': lin([7.6, 12, 11, 13.5, 14, 15]),
+                    'text-variable-anchor': LADOS[l], 'text-radial-offset': 2.1, 'text-justify': 'auto', 'text-max-width': 7,
+                    'text-padding': lin([7.6, 3, 9.5, 1]), 'symbol-sort-key': ['-', 0, ['get', 'peso']] },
+          paint: { 'text-color': t.nome, 'text-halo-color': t.halo, 'text-halo-width': 1.4 } });
+    });
     if (o.glyphs) s.glyphs = o.glyphs;
     if (o.sprite) s.sprite = o.sprite;
     /* Sem nomes em Espanha: os sítios dos mosaicos não dizem o país. */
@@ -155,5 +191,5 @@
     return { type: 'FeatureCollection', features: fs };
   }
 
-  raiz.EstiloMapa = { TEMAS: TEMAS, CIDADES: CIDADES, VISTAS: VISTAS, DE_PERTO: DE_PERTO, estilo: estilo, praiasGeo: praiasGeo };
+  raiz.EstiloMapa = { TEMAS: TEMAS, CIDADES: CIDADES, VISTAS: VISTAS, DE_PERTO: DE_PERTO, PASTILHA: PASTILHA, pastilha: pastilha, estilo: estilo, praiasGeo: praiasGeo };
 })(typeof window !== 'undefined' ? window : globalThis);

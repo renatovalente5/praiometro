@@ -284,12 +284,13 @@
         pontos -= Math.min(k, 30) * 0.3;
       }
       if (falhou) continue;
-      /* QUAL O NOME QUE FEZ O ENCONTRO. Se os termos todos cabem no nome que o
-         cartão mostra, não há nada a explicar. Se não cabem, foi um nome
-         oficial que os encontrou — e mostrar «Praia Velha» a quem escreveu
-         «Esmoriz» sem dizer porquê é mostrar uma praia que ele não pediu. */
+      /* QUAL O NOME QUE FEZ O ENCONTRO. Se os termos todos cabem no que a linha
+         mostra (o nome e, ao lado, o concelho), não há nada a explicar. Se não
+         cabem, foi um nome oficial que os encontrou — e mostrar «Praia Velha» a
+         quem escreveu «Esmoriz» sem dizer porquê é mostrar uma praia que ele não
+         pediu. */
       if (p.a) {
-        var soNome = normalizar(p.n);
+        var soNome = normalizar(p.n + ' ' + (p.c || p.r));
         for (var u = 0; u < termos.length; u++) {
           if (soNome.indexOf(termos[u]) !== -1) continue;
           var outros = p.a.split(' · ');

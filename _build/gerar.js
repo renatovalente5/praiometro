@@ -255,7 +255,7 @@ conta.n++;
   for (const f of ['index.html', 'assets/css/estilo.css', 'assets/css/texto.css',
                    'assets/js/modelo.js', 'assets/js/notas.js', 'assets/js/mapa.js', 'assets/js/app.js',
                    'assets/js/favoritos.js', 'assets/js/conta.js', 'assets/mapa/desenho.js', 'assets/mapa/estilo.js',
-                   'assets/mapa/espanha.json', 'data/praias.json', 'manifest.webmanifest']) {
+                   'assets/mapa/espanha.json', 'assets/mapa/terras.json', 'data/praias.json', 'manifest.webmanifest']) {
     h.update(fs.readFileSync(path.join(RAIZ, f)));
   }
   const versao = h.digest('hex').slice(0, 12);

@@ -20,6 +20,9 @@ _site/
 *.env
 sb.env
 
+# o que o wrangler deixa ao lado do Worker: traz o email e o número da conta
+.wrangler/
+
 # a app (movel/): dependências e projectos nativos gerados pelo prebuild
 movel/node_modules/
 movel/.expo/

@@ -13,18 +13,13 @@
 /* ------------------------------------------------------------- índice */
 .indice {
   margin: 1.4rem 0 2.2rem;
-  padding: 1rem 1.2rem;
+  padding: 1rem 1.15rem;
   background: var(--carta);
-  border: 1px solid var(--borda);
-  border-radius: var(--raio);
+  border-radius: var(--raio-g);
 }
 .indice h2 {
-  font-size: .74rem !important;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .06em;
-  color: var(--tinta-3);
-  margin: 0 0 .6rem !important;
+  font-size: 1rem !important;
+  margin: 0 0 .5rem !important;
 }
 .indice ol {
   margin: 0;
@@ -61,11 +56,12 @@
    foge, é o texto todo. */
 .rolo { overflow-x: auto; margin: 1rem 0 1.4rem; -webkit-overflow-scrolling: touch; }
 .texto table {
-  border-collapse: collapse;
+  border-collapse: separate; border-spacing: 0;   /* com `collapse` os cantos não arredondam */
   width: 100%;
   min-width: 22rem;
   font-size: .92rem;
   background: var(--carta);
+  border-radius: var(--raio-g);
 }
 .texto caption {
   caption-side: top;
@@ -80,24 +76,18 @@
   text-align: left;
   vertical-align: top;
 }
-.texto thead th {
-  font-weight: 700;
-  font-size: .8rem;
-  text-transform: uppercase;
-  letter-spacing: .04em;
-  color: var(--tinta-3);
-  border-bottom-width: 2px;
-}
+.texto tr > :first-child { padding-left: 1.15rem; }
+.texto tr > :last-child { padding-right: 1.15rem; }
+.texto thead th { padding-top: .8rem; font-weight: 600; font-size: .88rem; color: var(--tinta-3); }
 .texto td.num, .texto th.num { text-align: right; font-variant-numeric: tabular-nums; }
-.texto tbody tr:last-child td { border-bottom: 0; }
+.texto tbody tr:last-child > * { border-bottom: 0; padding-bottom: .8rem; }
 
 /* ------------------------------------------------------- fórmula */
 .formula {
   margin: 1rem 0 1.4rem;
-  padding: .9rem 1.1rem;
-  background: var(--carta-2);
-  border: 1px solid var(--borda);
-  border-radius: var(--raio);
+  padding: 1rem 1.15rem;
+  background: var(--carta);
+  border-radius: var(--raio-g);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: .85rem;
   line-height: 1.7;
@@ -109,10 +99,9 @@
 /* ------------------------------------------------------- destaques */
 .nota-lado {
   margin: 1.2rem 0;
-  padding: .8rem 1rem;
-  border-left: 3px solid var(--mar);
+  padding: 1rem 1.15rem;
   background: var(--carta);
-  border-radius: 0 var(--raio) var(--raio) 0;
+  border-radius: var(--raio-g);
   font-size: .95rem;
 }
 .nota-lado p:last-child { margin-bottom: 0; }
@@ -150,11 +139,11 @@
 @media (min-width: 30rem) { .texto .regioes { grid-template-columns: 1fr 1fr; } }
 .regioes li { margin: 0; }
 .regioes a {
-  display: block; padding: .8rem 1rem; background: var(--carta);
-  border: 1px solid var(--borda); border-radius: var(--raio);
-  text-decoration: none; transition: border-color var(--t);
+  display: block; padding: 1rem 1.15rem; background: var(--carta);
+  border-radius: var(--raio-g);
+  text-decoration: none; transition: box-shadow var(--t);
 }
-.regioes a:hover { border-color: var(--mar); }
+.regioes a:hover { box-shadow: var(--sombra); }
 .regioes strong { display: block; color: var(--tinta); font-size: 1.05rem; }
 .regioes span { display: block; font-size: .85rem; color: var(--tinta-2); }
 .regioes .regiao__mar { color: var(--tinta-3); font-size: .8rem; }
@@ -177,7 +166,11 @@
 .lista-praias a { color: var(--mar); text-decoration: none; }
 .lista-praias a:hover { text-decoration: underline; }
 .etiq {
-  font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--tinta-3); background: var(--carta-2); border: 1px solid var(--borda);
-  border-radius: 99px; padding: 0 .35rem; vertical-align: 1px;
+  display: inline-block; font-size: .75rem; font-weight: 600; line-height: 1.4; text-transform: capitalize;
+  color: var(--tinta-2); background: var(--carta); border-radius: 99px; padding: 0 .5rem; vertical-align: 1px;
+}
+
+/* No contraste forçado o fundo desaparece: as caixas voltam a precisar de um risco para se verem. */
+@media (forced-colors: active) {
+  .indice, .formula, .nota-lado, .regioes a, .etiq, .texto table, .texto__lead { border: 1px solid CanvasText; }
 }

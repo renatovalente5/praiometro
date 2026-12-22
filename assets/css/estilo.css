@@ -242,10 +242,11 @@ a { color: inherit; }
   padding: .6rem .8rem; border-radius: 14px; min-height: 44px;
   background: var(--carta-2); border: 1px solid transparent; color: var(--tinta);
 }
-.conta__botao:hover { border-color: var(--borda); }
+.conta__botao:hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); }
+.painel__bloco .conta__botao { background: var(--carta); }   /* dentro de uma caixa, para se ver que é um botão */
+.painel__bloco .conta__botao:hover { background: color-mix(in oklab, var(--carta) 92%, var(--tinta)); }
 .conta__botao--perigo { color: #a5281f; }
 @media (prefers-color-scheme: dark) { .conta__botao--perigo { color: #ff9b91; } }
-.conta__botao--perigo:hover { border-color: currentColor; }
 .conta__botao[disabled] { opacity: .6; cursor: default; }
 
 /* ======================================================== OS PAINÉIS ==== */
@@ -258,10 +259,13 @@ a { color: inherit; }
   background: var(--carta); color: var(--tinta); box-shadow: var(--sombra);
   overflow: hidden; text-align: left;
 }
+/* O topo fica e o corpo rola no que SOBRA. Com a altura toda da janela no corpo,
+   num ecrã baixo o fim (o botão de apagar a conta) ficava fora do alcance. */
+.painel[open] { display: flex; flex-direction: column; }
 .painel::backdrop { background: rgba(6, 22, 32, .45); backdrop-filter: blur(3px); }
 .painel__topo {
   display: flex; align-items: center; justify-content: space-between; gap: .5rem;
-  padding: 1rem 1.1rem .6rem; position: sticky; top: 0; background: var(--carta); z-index: 1;
+  padding: 1rem 1.1rem .6rem; flex: none;
 }
 .painel__titulo { font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em; }
 .painel__x {
@@ -269,13 +273,12 @@ a { color: inherit; }
   background: var(--carta-2); border: 0; border-radius: 50%; color: var(--tinta);
 }
 .painel__x svg { width: 18px; height: 18px; }
-.painel__corpo { padding: .4rem 1.1rem 1.2rem; display: grid; gap: .9rem; overflow-y: auto; max-height: inherit; }
+.painel__corpo { padding: .4rem 1.1rem 1.2rem; display: grid; gap: .9rem; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .painel__bloco { display: grid; gap: .4rem; padding: .9rem 1rem; background: var(--carta-2); border-radius: var(--raio-g); }
 .painel__sub { font-size: .95rem; font-weight: 700; color: var(--tinta); }
 .painel__nota { font-size: .88rem; color: var(--tinta-2); line-height: 1.5; }
 .painel__nota a { color: var(--tinta); font-weight: 600; }
 .painel__linha { font-size: 1rem; font-weight: 700; }
-.painel__bloco--perigo { background: transparent; border: 1px solid var(--borda); }
 .painel--curto { width: min(24rem, calc(100vw - 2 * var(--gutter))); }
 .painel--curto .painel__corpo { padding-top: 1.2rem; }
 .painel--curto .painel__titulo { margin-bottom: .2rem; }

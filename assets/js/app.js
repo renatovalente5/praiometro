@@ -781,6 +781,7 @@
       if (mudou || !automatico) porEndereco(endereco(praia), automatico);
       doc.title = tituloDe(praia);
     }
+    aCaminho = true;
     if (praiaDesenhada !== praia && !adiantar(praia)) esperar();
     mapaMostra(praia, automatico, doMapa);
 
@@ -797,6 +798,7 @@
          último e escrever por cima: título de uma praia, números de outra, e o
          endereço errado gravado para a visita seguinte. */
       if (praiaActual !== praia) return;
+      aCaminho = false;
       /* A MESMA PRAIA OUTRA VEZ não é uma pergunta nova. Uma segunda resposta
          para a praia que já está no ecrã — dois toques com a rede lenta —
          voltava ao primeiro dia e fechava a parte que a pessoa tinha acabado de
@@ -839,6 +841,7 @@
       guardarUltima(praia);
     }).catch(function (e) {
       if (praiaActual !== praia) return;
+      aCaminho = false;
       /* Uma segunda resposta que falha não apaga a primeira, que chegou bem. */
       if (praiaDesenhada === praia && dias.length || usarCopia() && adiantar(praia)) {
         calar();
@@ -847,6 +850,7 @@
         if (avaliacoes[0] && avaliacoes[0].adiantada) {
           previsaoDe = ficheiro.em;
           desenharReserva();
+          desenharMare(dias[diaEscolhido]);
           guardarUltima(praia);
         }
         return;
@@ -903,6 +907,7 @@
      estrela, e o mostrador apagado diz que está a ver. O da anterior sai todo.
      Enquanto lá ficava, mudar de dia punha os números de uma debaixo do nome da
      outra, e a estrela guardava a que não se via. */
+  var aCaminho = false;   /* a previsão completa desta praia ainda vem a caminho */
   function esperar() {
     esquecer();
     el('resultado').hidden = false;
@@ -912,7 +917,8 @@
     desenharDial(null, A_VER);
     el('v-dial').querySelector('.dial__nota').textContent = '';
     el('v-partes').innerHTML = '<p class="visually-hidden">' + A_VER + '</p>';
-    el('v-mare').hidden = el('v-aviso').hidden = true;
+    el('v-aviso').hidden = true;
+    desenharMare(null);
     desenharSemMar();
     desenharReserva();
     vigiarOnde();
@@ -1257,7 +1263,11 @@
        perguntar porque é que os outros dois não contam. Se estão desenhados,
        são marcados. */
     var ms = (d && d.mares) || [];
-    if (!c || !ms.length) { caixa.hidden = true; tela.innerHTML = ''; txt.textContent = ''; return; }
+    /* Enquanto a previsão completa não chega, o LUGAR da maré fica guardado: sem ele, o
+       mapa e o «Como lá chegar» desciam 94 px debaixo do dedo de quem já lhes ia tocar. */
+    var espera = !c && aCaminho && !!(praiaActual && praiaActual.m) && (!d || !!(avaliacoes[diaEscolhido] || {}).adiantada);
+    caixa.classList.toggle('mare--espera', espera);
+    if (!c || !ms.length) { caixa.hidden = !espera; tela.innerHTML = ''; txt.textContent = ''; return; }
 
     /* O mínimo e o máximo dos seis dias desta praia. */
     var min = Infinity, max = -Infinity;
@@ -1704,15 +1714,16 @@
      O que fica é a única parte que era informação sobre ESTA praia: sem ela, a
      ausência do factor «Água do mar» lá dentro dos números lê-se como avaria. */
   function desenharSemMar() {
-    var p = el('v-sem-mar'), d = dias[diaEscolhido];
+    /* Que é de rio sabe-se logo; que faltam os dados do mar, só com a previsão. */
+    var p = el('v-sem-mar'), d = dias[diaEscolhido], rio = !!praiaActual && !praiaActual.m;
     if (!p) return;
-    if (!d) { p.textContent = ''; p.removeAttribute('data-k'); return; }
+    if (!d && !rio) { p.textContent = ''; p.removeAttribute('data-k'); return; }
     /* A chave existe porque isto vive dentro de uma região aria-live="polite":
        reescrever a mesma frase a cada mudança de dia fazia o leitor de ecrã
        repeti-la seis vezes a percorrer a semana. */
-    var k = (d.mar ? '1' : '0') + (d.agua == null ? '0' : '1');
+    var k = rio ? 'rio' : d.agua == null ? 'sem' : 'mar';
     if (p.getAttribute('data-k') === k) return;
-    p.textContent = !d.mar
+    p.textContent = rio
       ? 'Praia de rio: sem dados da água.'
       : (d.agua == null ? 'Sem dados do mar para esta praia.' : '');
     p.setAttribute('data-k', k);

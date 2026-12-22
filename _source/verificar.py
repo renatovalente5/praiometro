@@ -2564,8 +2564,9 @@ def _():
         esperar(c, "/rede|consegui/.test(document.getElementById('procura-estado').textContent + document.getElementById('v-antiga').textContent)", 8)
         d = ler(c)
         if como:
-            ver(d['praia'] == i['n'] and d['nota'] == nota(f, FURADOURO, 0) and re.match(r'Sem rede\. Previsão das 09h00\.$', d['antiga'] or ''), '%s: se a nova falha, fica com as do servidor, e diz «%s»' % (rot, d['antiga']),
-                '%s: a nova falhou, e o cartão é %s com %s, a dizer «%s»' % (rot, d['praia'], d['nota'], d['antiga']))
+            vazio = c.js("!document.getElementById('v-mare').hidden")
+            ver(d['praia'] == i['n'] and d['nota'] == nota(f, FURADOURO, 0) and re.match(r'Sem rede\. Previsão das 09h00\.$', d['antiga'] or '') and not vazio, '%s: se a nova falha, fica com as do servidor, e diz «%s»' % (rot, d['antiga']),
+                '%s: a nova falhou, e o cartão é %s com %s, a dizer «%s»%s' % (rot, d['praia'], d['nota'], d['antiga'], ', com o lugar da maré vazio' if vazio else ''))
         else:
             ver(not d['aberto'] and 'Não consegui' in d['estado'] and [x['nota'] for x in d['dias']] == [None] * 6, '%s: se a nova falha, a antiga sai e diz-se porquê' % rot, '%s: a nova falhou, e no ecrã ficou %s com %s; diz «%s»'
                 % (rot, d['praia'], d['nota'], d['estado']))
@@ -2579,6 +2580,29 @@ def _():
         ver(d['praia'] == j['n'] and d['nota'] == nota(f, MATOSINHOS) and not d['estado'] and not d['antiga'], '%s: o erro atrasado da abandonada não toca no cartão' % rot, '%s: depois do erro atrasado ficou %s com %s, a dizer «%s» «%s»'
             % (rot, d['praia'], d['nota'], d['estado'], d['antiga']))
         fechar(c)
+
+    # QUANDO A PREVISÃO COMPLETA CHEGA nada muda de sítio: a maré entra no lugar que
+    # lhe estava guardado, e o «Como lá chegar» não foge debaixo do dedo.
+    rio = next(p for p in PRAIAS if not p['m'] and len([1 for q in PRAIAS if q['n'] == p['n']]) == 1)
+    sitios = """[].concat(['#v-dial', '#v-partes', '#v-caminho', '.bloco .bloco__icone', '.bloco .bloco__nota'].map(function(s){
+      var e = document.querySelector(s), r = e && e.getBoundingClientRect(); return r && r.width ? [Math.round(r.left), Math.round(r.top + scrollY)] : null; }))"""
+    # A resposta fica à porta até se ter medido, seja a máquina rápida ou lenta.
+    porta = """(function(f){ var p = new Promise(function(ok){ window.__abre = ok; });
+      window.fetch = function(u, o){ var r = f(u, o); return /open-meteo/.test(String(u && u.url || u)) ? p.then(function(){ return r; }) : r; }; })(window.fetch);"""
+    for larg, alt in ((390, 844), (1280, 900)):
+        for rot, como in (('com as notas do servidor', 'boas'), ('sem elas', None)):
+            notas(como)
+            c, mal = novo(larg, alt, antes=porta, pagina=None), []
+            for p in (PORID[FURADOURO], rio):
+                ir(c, '/%s/' % ID_SLUG[p['id']])
+                esperar(c, "!document.getElementById('resultado').hidden" + (" && document.querySelector('#v-partes .bloco__nota')" if como else ''), 8)
+                antes = c.js(sitios)
+                c.js('__abre()')
+                cartao(c, p['id'])
+                depois = c.js(sitios)
+                mal += ['%s: %s → %s' % (p['n'], a, b) for a, b in zip(antes, depois) if a and (not b or abs(a[0] - b[0]) > 1 or abs(a[1] - b[1]) > 1)]
+            ver(not mal, '%d px, %s: quando a previsão chega, nada muda de sítio' % (larg, rot), '%d px, %s: ao chegar a previsão mudou de sítio %s' % (larg, rot, '; '.join(mal)))
+            fechar(c)
 
 
 # SEM AS NOTAS DO SERVIDOR (o Worker falhou) tudo continua, com notas pedidas na

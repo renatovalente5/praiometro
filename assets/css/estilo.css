@@ -470,7 +470,7 @@ body[data-cor="vermelho"] { --dial-sol: var(--vermelho-sol); }
 /* Manhã e tarde lado a lado, com a mesma forma todos os dias. Cada uma abre os
    seus números por baixo, à largura das duas: o <li> não faz caixa
    (display: contents) e o painel ocupa a segunda linha da grelha. */
-.partes { margin: 1.15rem 0 0; min-height: 92px; }   /* a dos blocos, para nada saltar quando eles chegam */
+.partes { margin: 1.15rem 0 0; min-height: 6.17rem; }   /* a dos blocos, para nada saltar quando eles chegam */
 .parte--verde    { --p-cor: var(--verde);    --p-fundo: var(--verde-luz);    --p-icone: var(--verde-icone); }
 .parte--amarelo  { --p-cor: var(--amarelo);  --p-fundo: var(--amarelo-luz);  --p-icone: var(--amarelo-icone); }
 .parte--vermelho { --p-cor: var(--vermelho); --p-fundo: var(--vermelho-luz); --p-icone: var(--vermelho-icone); }
@@ -489,14 +489,16 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 .bloco__seta { grid-column: 3; justify-self: end; width: 18px; height: 18px; color: var(--tinta-2); transition: transform var(--t); }
 .bloco__seta svg { width: 100%; height: 100%; display: block; }
 [aria-expanded="true"] .bloco__seta { transform: rotate(180deg); }
-.bloco__icone { width: 30px; height: 30px; color: var(--p-icone); }
+/* Cada coisa na sua linha, escrita: sem a seta (a previsão ainda a chegar), o desenho
+   subia para o lugar dela e saltava de um canto para o outro. */
+.bloco__icone { grid-column: 1; grid-row: 2; width: 30px; height: 30px; color: var(--p-icone); }
 .bloco__icone svg { width: 100%; height: 100%; display: block; }
 .bloco__nota {
-  grid-column: 2 / 4; font-size: 1.95rem; font-weight: 800; line-height: 1.15;
+  grid-column: 2 / 4; grid-row: 2; font-size: 1.95rem; font-weight: 800; line-height: 1.15;
   color: var(--tinta); font-variant-numeric: tabular-nums; letter-spacing: -.035em;
 }
-.bloco__palavra { grid-column: 1 / 4; font-size: 1rem; font-weight: 700; color: var(--p-cor); line-height: 1.25; letter-spacing: -.01em; }
-.bloco__razao { grid-column: 1 / 4; font-size: .9rem; color: var(--tinta-2); line-height: 1.35; }
+.bloco__palavra { grid-column: 1 / 4; grid-row: 3; font-size: 1rem; font-weight: 700; color: var(--p-cor); line-height: 1.25; letter-spacing: -.01em; }
+.bloco__razao { grid-column: 1 / 4; grid-row: 4; font-size: .9rem; color: var(--tinta-2); line-height: 1.35; }
 /* A parte do dia que já passou apaga-se: a mesma forma, sem a cor do veredicto. */
 .bloco--passou { --p-cor: var(--tinta-3); --p-fundo: var(--carta-2); --p-icone: var(--tinta-3); }
 .bloco--passou :is(.bloco__nome, .bloco__nota) { color: var(--tinta-3); }
@@ -537,6 +539,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 
 /* ----------------------------------------------------------- a maré --- */
 .mare { margin-top: 1rem; }
+.mare--espera { visibility: hidden; }   /* só o lugar */
 .mare__svg { display: block; width: 100%; height: 78px; overflow: visible; }
 .mare__janela { fill: var(--tinta); opacity: .06; }
 .mare__area { fill: var(--marca); opacity: .16; }

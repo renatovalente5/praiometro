@@ -474,7 +474,7 @@ body[data-cor="vermelho"] { --dial-sol: var(--vermelho-sol); }
 .partes__blocos { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem; list-style: none; padding: 0; }
 .bloco { display: contents; }
 .bloco__cabeca {
-  grid-row: 1; display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: .5rem;
+  grid-row: 1; display: grid; grid-template-columns: auto 1fr auto; align-items: center; align-content: start; column-gap: .5rem;
   min-width: 0; width: 100%; min-height: 92px; padding: .7rem .85rem .75rem; margin: 0;
   font: inherit; color: inherit; text-align: left;
   background: var(--p-fundo); border: 0; border-radius: var(--raio-g);

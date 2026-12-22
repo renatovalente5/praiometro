@@ -35,7 +35,7 @@ browser de quem visita.
 
 - **Previsão:** [Open-Meteo](https://open-meteo.com) — gratuita, sem chave, CORS
   aberto. Uma chamada à API de meteorologia e outra à API marinha.
-- **Praias:** 1303 sítios de banho portugueses — 907 de mar e 396 de água
+- **Praias:** 1303 sítios de banho portugueses — 905 de mar e 398 de água
   interior (rios, albufeiras, lagoas, piscinas naturais). Vêm de DUAS fontes,
   e a divisão de trabalho entre elas é deliberada: o
   [OpenStreetMap](https://www.openstreetmap.org/copyright) diz **onde estão e

@@ -117,6 +117,8 @@ const AGUA_FECHADA = {
   '39.4167,-9.2215': 'Chico Nega: Lagoa de Óbidos',
   '37.0065,-7.9415': 'Praia dos Tesos: Ria Formosa, junto à cidade de Faro',
   '37.0234,-7.8674': 'Mar Moto: Ria Formosa, em Olhão',
+  '37.0363,-7.7962': 'Praia dos Cavacos: Ria Formosa, em Olhão, com a ilha da Armona pela frente',
+  '37.1186,-7.6252': 'Praia do Rato: Ria Formosa, em Tavira, do lado de dentro da barra',
   /* Estuários, longe da barra: o Mar da Palha, o Sado e o Minho. As da boca do Tejo
      (Oeiras, Trafaria) e a Angrinha, à entrada do Arade, ficam como mar. */
   '38.6731,-9.1498': 'Praia da Mutela: Tejo, a montante de Cacilhas',

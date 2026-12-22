@@ -34,6 +34,10 @@ const ESQUELETO = [
   '/assets/css/estilo.css?v=' + VERSAO,
   '/assets/css/texto.css?v=' + VERSAO,
   '/assets/js/modelo.js?v=' + VERSAO,
+  '/assets/js/notas.js?v=' + VERSAO,
+  '/assets/js/mapa.js?v=' + VERSAO,
+  '/assets/mapa/desenho.js?v=' + VERSAO,
+  '/assets/mapa/estilo.js?v=' + VERSAO,
   '/assets/js/app.js?v=' + VERSAO,
   '/assets/js/favoritos.js?v=' + VERSAO,
   '/assets/js/conta.js?v=' + VERSAO,
@@ -82,6 +86,10 @@ self.addEventListener('fetch', function (e) {
      a Open-Meteo, a conta (Cloudflare), o que vier. Guardar uma resposta de previsão
      aqui seria servir o tempo de ontem sem ninguém dar por isso. */
   if (url.origin !== self.location.origin) return;
+  /* E DUAS COISAS DESTE DOMÍNIO TAMBÉM. As notas do dia são previsão: o app.js
+     guarda-as com a hora a que foram feitas, e só as mostra sem rede a dizê-lo.
+     Os mosaicos do mapa são milhares, e já os guarda o próprio browser. */
+  if (/^\/(notas|mosaicos)(\.json$|\/)/.test(url.pathname)) return;
 
   /* A NAVEGAÇÃO vai primeiro à rede: quem tem rede recebe sempre a versão
      nova. A cache é a rede de segurança, não o caminho normal.

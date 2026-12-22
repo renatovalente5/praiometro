@@ -2106,8 +2106,8 @@
      No telemóvel, o Início e o Mapa. No computador estão as duas à vista, e o
      `data-vista` não muda nada. */
   var roladoNoInicio = 0;
-  function porVista(v) {
-    if (v === vista()) return;
+  function porVista(v, arranque) {
+    if (v === vista() && !arranque) return;
     if (v === 'mapa') roladoNoInicio = scrollY;
     doc.body.setAttribute('data-vista', v);
     [].forEach.call(doc.querySelectorAll('.capsula__um'), function (a) {
@@ -2628,7 +2628,7 @@
 
   /* Os dias aparecem logo: só dependem do relógio. */
   desenharDias();
-  if (noMapa()) { porVista('mapa'); doc.title = TITULO_MAPA; }
+  if (noMapa()) { porVista('mapa', true); doc.title = TITULO_MAPA; }   /* a página já vem com a vista escrita */
 
   /* Absoluto, e é a única linha do ficheiro com um pedido relativo. De uma
      página de praia (/praia-do-furadouro/) isto ia pedir

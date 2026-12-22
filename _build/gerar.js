@@ -190,6 +190,52 @@ const praiasGeradas = [];
   console.log(`endereços antigos: ${antigos.size}, com um 301 para o de hoje (_redirects)`);
 }
 
+/* ------------------------------------------------------ a página do mapa ----
+   praiometro.pt/mapa/ é a mesma aplicação com o Mapa aberto. No computador os
+   dois estão sempre à vista e isto só muda o título; no telemóvel é a segunda
+   vista, e o `data-vista` já vem escrito para não piscar o Início antes.
+   Nasce fora do Google como as páginas de praia, e pela mesma razão: ainda não
+   tem texto dela. */
+{
+  const alvo = path.join(SAIDA, 'mapa', 'index.html');
+  if (fs.existsSync(alvo)) { console.error('NÃO PUBLICAR — já havia um /mapa/'); process.exit(1); }
+  const TITULO = 'Mapa das praias de Portugal — Praiómetro';
+  const DESC = 'Todas as praias de Portugal num mapa, com a nota de hoje e dos próximos cinco dias.';
+  let h = fs.readFileSync(path.join(SAIDA, 'index.html'), 'utf8');
+  for (const [oque, re, novo] of [
+    ['<title>', /<title>[^<]*<\/title>/g, `<title>${TITULO}</title>`],
+    ['meta description', /<meta name="description" content="[^"]*" \/>/g,
+      `<meta name="description" content="${DESC}" />\n  <meta name="robots" content="noindex, follow" />`],
+    ['canonical', /<link rel="canonical" href="https:\/\/praiometro\.pt\/" \/>/g, '<link rel="canonical" href="https://praiometro.pt/mapa/" />'],
+    ['og:url', /<meta property="og:url" content="https:\/\/praiometro\.pt\/" \/>/g, '<meta property="og:url" content="https://praiometro.pt/mapa/" />'],
+    ['og:title', /<meta property="og:title" content="[^"]*" \/>/g, `<meta property="og:title" content="${TITULO}" />`],
+    ['og:description', /<meta property="og:description" content="[^"]*" \/>/g, `<meta property="og:description" content="${DESC}" />`],
+    ['data-vista do <body>', /<body class="tem-app" data-vista="inicio">/g, '<body class="tem-app" data-vista="mapa">'],
+    ['a vista escolhida (Início)', / data-vista="inicio" aria-label="Início" aria-current="page"/g, ' data-vista="inicio" aria-label="Início"'],
+    ['a vista escolhida (Mapa)', / data-vista="mapa" aria-label="Mapa"/g, ' data-vista="mapa" aria-label="Mapa" aria-current="page"'],
+  ]) {
+    const n = (h.match(re) || []).length;
+    if (n !== 1) { console.error(`NÃO PUBLICAR — no index.html, «${oque}» aparece ${n} vezes (esperava 1)`); process.exit(1); }
+    h = h.replace(re, () => novo);
+  }
+  fs.mkdirSync(path.dirname(alvo), { recursive: true });
+  fs.writeFileSync(alvo, h);
+  conta.n++; conta.bytes += Buffer.byteLength(h);
+}
+
+/* ---------------------------------------------------------- os cabeçalhos ----
+   Os mosaicos do mapa e o motor quase nunca mudam: o browser guarda-os. O tipo
+   dos mosaicos vai escrito porque é ele que faz a Cloudflare comprimi-los. */
+fs.writeFileSync(path.join(SAIDA, '_headers'), `/mosaicos/*
+  Content-Type: application/x-protobuf
+  Cache-Control: public, max-age=2592000, stale-while-revalidate=31536000
+  Access-Control-Allow-Origin: *
+
+/assets/mapa/maplibre-gl-*
+  Cache-Control: public, max-age=31536000, immutable
+`);
+conta.n++;
+
 /* ------------------------------------------- a versão do service worker */
 /* O `sw.js` tem um `__VERSAO__` e é AQUI que ele é preenchido, com um resumo
    do conteúdo dos ficheiros que ele guarda. Um número escrito à mão era a
@@ -200,8 +246,9 @@ const praiasGeradas = [];
   const crypto = require('crypto');
   const h = crypto.createHash('sha256');
   for (const f of ['index.html', 'assets/css/estilo.css', 'assets/css/texto.css',
-                   'assets/js/modelo.js', 'assets/js/app.js', 'assets/js/favoritos.js',
-                   'assets/js/conta.js', 'data/praias.json', 'manifest.webmanifest']) {
+                   'assets/js/modelo.js', 'assets/js/notas.js', 'assets/js/mapa.js', 'assets/js/app.js',
+                   'assets/js/favoritos.js', 'assets/js/conta.js', 'assets/mapa/desenho.js', 'assets/mapa/estilo.js',
+                   'assets/mapa/espanha.json', 'data/praias.json', 'manifest.webmanifest']) {
     h.update(fs.readFileSync(path.join(RAIZ, f)));
   }
   const versao = h.digest('hex').slice(0, 12);
@@ -229,7 +276,7 @@ const praiasGeradas = [];
       if (fs.statSync(abs).isDirectory()) { andar(abs); continue; }
       if (!/\.html$/.test(nome)) continue;
       const antes = fs.readFileSync(abs, 'utf8');
-      const depois = antes.replace(/(["'])(\/assets\/(?:js|css)\/[^"'?]+\.(?:js|css))\1/g,
+      const depois = antes.replace(/(["'])(\/assets\/(?:js|css|mapa)\/[^"'?]+\.(?:js|css))\1/g,
                                    (_, q, u) => q + u + '?v=' + versao + q);
       if (depois !== antes) { fs.writeFileSync(abs, depois); carimbadas++; }
     }
@@ -310,8 +357,9 @@ if (intrusos.length) {
   intrusos.forEach(f => console.error('   ' + f));
   process.exit(1);
 }
-for (const obrigatorio of ['CNAME', 'index.html', 'robots.txt', 'sitemap.xml', 'sw.js', '_redirects',
+for (const obrigatorio of ['CNAME', 'index.html', 'robots.txt', 'sitemap.xml', 'sw.js', '_redirects', '_headers', 'mapa/index.html',
                            'assets/css/estilo.css', 'assets/css/texto.css',
+                           'assets/mapa/maplibre-gl-6.23.1.mjs', 'assets/mapa/maplibre-gl-6.23.1-worker.mjs',
                            'data/praias.json', 'data/mapa.json', 'metodologia/index.html',
                            'nortada/index.html', 'praias/index.html',
                            'praias/norte/index.html', 'praias/algarve/index.html',

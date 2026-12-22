@@ -32,3 +32,7 @@ movel/expo-env.d.ts
 conta/node_modules/
 conta/.wrangler/
 conta/.dev.vars
+
+# As notas do dia (Worker da Cloudflare)
+notas/node_modules/
+notas/.wrangler/

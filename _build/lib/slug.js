@@ -79,7 +79,7 @@ const DESCRICAO = 'Vê se vale a pena ir, hoje e nos próximos 5 dias: vento, so
    recusa-se a escrever por cima de uma pasta que lá esteja. */
 const RESERVADOS = new Set(['assets', 'data', 'praias', 'praia', 'metodologia',
   'nortada', 'privacidade', 'conta', 'movel', 'mapa', 'dados', 'estudos', 'listas',
-  'api', 'entrar', 'sair']);
+  'api', 'entrar', 'sair', 'mosaicos', 'notas']);
 
 module.exports = {
   normalizar: normalizar, slugificar: slugificar, id: id, derivados: derivados,

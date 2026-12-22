@@ -612,6 +612,8 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 @media (prefers-color-scheme: dark) { .desenho { --aro: #0a1f2c; } }
 
 /* ============================================================= O MAPA ==== */
+.grande__esboco { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.grande__esboco svg { display: block; }
 .grande__tela { position: absolute; inset: 0; opacity: 0; transition: opacity .35s ease-out; }
 .grande[data-pronto] .grande__tela { opacity: 1; }
 .grande { background: var(--mar-mapa); overflow: hidden; }

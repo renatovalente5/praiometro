@@ -13,7 +13,7 @@
   var PASTA = '/assets/mapa/';
   var MOTOR = PASTA + 'maplibre-gl-6.23.1.mjs', TRABALHADOR = PASTA + 'maplibre-gl-6.23.1-worker.mjs';
   var E = window.EstiloMapa;
-  var motor = null, ficheiros = null;
+  var motor = null, ficheiros = null, falhas = 0;
 
   function ler(nome) {
     return fetch(PASTA + nome).then(function (r) { if (!r.ok) throw new Error(nome); return r.json(); });
@@ -21,12 +21,17 @@
 
   function carregar() {
     if (!motor) {
-      motor = import(MOTOR).then(function (m) {
+      /* O browser fixa a falha de um import() até a página fechar: para tentar
+         outra vez, só com outro endereço. */
+      motor = import(MOTOR + (falhas ? '?' + falhas : '')).then(function (m) {
         m.setWorkerUrl(new URL(TRABALHADOR, location.href).href);
         return m;
       });
+      motor.catch(function () { motor = null; falhas++; });
+    }
+    if (!ficheiros) {
       ficheiros = Promise.all([ler('espanha.json'), ler('terras.json')]);
-      Promise.all([motor, ficheiros]).catch(function () { motor = null; });
+      ficheiros.catch(function () { ficheiros = null; });
     }
     /* As letras do mapa são desenhadas pelo browser com a Onest da página: o
        motor tira o peso do NOME da família, e por isso há duas (estilo.css). */
@@ -260,12 +265,31 @@
         fechar: function () { clearTimeout(quieto); mapa.remove(); }
       };
       return new Promise(function (ok, mal) {
-        mapa.once('load', function () { pronto = true; avisar(); ok(ctrl); });
+        /* Espera-se um pouco por tudo, para o mapa aparecer de uma vez. Com pouca
+           rede não se espera mais: mostra-se o país, e o resto vai chegando. O
+           mapa pequeno espera sempre: ao perto, o contorno leve não serve. */
+        function abriu() { if (!pronto) { pronto = true; avisar(); ok(ctrl); } }
+        mapa.once('load', abriu);
+        if (o.interativo !== false) mapa.once('style.load', function () { setTimeout(abriu, 600); });
         /* Um erro antes de abrir é não haver mapa (sem WebGL, sem rede). Depois,
            um mosaico que falha não é assunto de ninguém. */
         mapa.on('error', function (ev) { if (!pronto && !(ev && ev.sourceId)) mal(ev && ev.error || new Error('mapa')); });
       });
     });
+  }
+
+  /* O país em contorno, para se ver enquanto o motor não chega. As contas são as
+     do enquadramento dele: o mapa aparece-lhe por cima sem nada saltar. */
+  function esboco(W, H, m) {
+    var v = E.VISTAS.continente, norte = function (la) { return Math.log(Math.tan(Math.PI / 4 + la * Math.PI / 360)) * 180 / Math.PI; };
+    var o = v[0][0], s = norte(v[0][1]), l = v[1][0], n = norte(v[1][1]);
+    var e = Math.min((W - m.left - m.right) / (l - o), (H - m.top - m.bottom) / (n - s));
+    var x0 = (W + m.left - m.right - (o + l) * e) / 2, y0 = (H + m.top - m.bottom + (s + n) * e) / 2;
+    x0 += Math.max(0, W - x0 - e);     /* o mapa não passa para lá do meridiano 1° leste (maxBounds) */
+    return '<svg width="' + W + '" height="' + H + '" aria-hidden="true" focusable="false"><path class="desenho__terra" d="' +
+      window.Desenho.terra().geometry.coordinates.map(function (p) {
+        return 'M' + p[0].map(function (q) { return (x0 + q[0] * e).toFixed(1) + ' ' + (y0 - norte(q[1]) * e).toFixed(1); }).join('L') + 'Z';
+      }).join('') + '"/></svg>';
   }
 
   /* Há WebGL? Pergunta-se antes de descarregar o motor. */
@@ -276,5 +300,5 @@
     } catch (e) { return false; }
   }
 
-  window.Mapa = { abrir: abrir, possivel: possivel };
+  window.Mapa = { abrir: abrir, possivel: possivel, esboco: esboco };
 })();

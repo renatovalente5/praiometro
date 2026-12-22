@@ -242,6 +242,7 @@
     }).then(function (x) {
       if (!x[1]) throw new Error('notas');
       try { localStorage.setItem('pm:notas', JSON.stringify(x[0])); } catch (e) { }
+      ficheiroGuardado = false;
       return x[1];
     }).catch(function () {
       if (navigator.onLine !== false) return null;
@@ -1955,8 +1956,10 @@
     mapaPedido = praiasProntas.then(function () {
       if (!window.Mapa || !window.Mapa.possivel()) { semMotor = true; throw new Error('sem-webgl'); }
       desenharIlhas();
-      return window.Mapa.abrir(el('mapa-tela'), {
-        praias: PRAIAS, escuro: ESCURO.matches, tipo: tipo, margens: margensDoMapa(true),
+      var tela = el('mapa-tela'), margens = margensDoMapa(true);
+      if (!el('mapa').hasAttribute('data-desenho')) el('mapa-esboco').innerHTML = window.Mapa.esboco(tela.clientWidth, tela.clientHeight, margens);
+      return window.Mapa.abrir(tela, {
+        praias: PRAIAS, escuro: ESCURO.matches, tipo: tipo, margens: margens,
         nota: function (i) { return notaEm(PRAIAS[i]); },
         aoTocar: function (i) {
           if (TELEMOVEL.matches) marcar(PRAIAS[i]);
@@ -1990,6 +1993,13 @@
       /* As notas podem ter chegado enquanto o motor se carregava. */
       m.pintar(null, tipo);
       el('mapa').setAttribute('data-pronto', '');
+      setTimeout(function () { el('mapa-esboco').textContent = ''; }, 600);
+      /* Da outra vez não havia rede, e ficou o desenho. */
+      if (el('mapa').hasAttribute('data-desenho')) {
+        el('mapa').removeAttribute('data-desenho');
+        el('mapa-tela').querySelector('.retrato--mapa').remove();
+        verPortugal(true);
+      }
       var p = TELEMOVEL.matches ? marcada : praiaActual;
       if (p) m.escolher(p.i);
       desenharVazio();
@@ -2007,6 +2017,7 @@
     var t = el('mapa-tela'), L = t.clientWidth;
     if (mapaGrande || !L) return;
     el('ilhas').hidden = true;      /* o desenho já as tem */
+    el('mapa-esboco').textContent = '';
     var cima = TELEMOVEL.matches ? el('mapa-tipo').getBoundingClientRect().bottom - t.getBoundingClientRect().top + 8 : 16;
     var A = Math.max(240, t.clientHeight - cima - (TELEMOVEL.matches ? 88 : 16));
     t.innerHTML = '<div class="retrato retrato--mapa" style="top:' + Math.round(cima) + 'px;height:' + Math.round(A) + 'px">' + portugal(L, A, tipo) + '</div>';
@@ -2734,6 +2745,18 @@
       if (praiaActual) escolher(praiaActual, true); else desenharDias();
       desenharMapaEListas();
     } else if (dias.length && new Date().getHours() !== horaDesenhada) desenhar();
-    if (ficheiro && new Date().getTime() - ficheiro.em > 4 * 36e5) carregarNotas().then(function (a) { if (a) { ficheiro = a; desenharMapaEListas(); } });
+    if (ficheiro && new Date().getTime() - ficheiro.em > 4 * 36e5) refrescarNotas();
+  });
+  function refrescarNotas() {
+    carregarNotas().then(function (a) { if (a) { ficheiro = a; desenharDias(); desenharMapaEListas(); } });
+  }
+  /* A rede voltou: o que estava guardado dá lugar ao de agora, e o mapa vem. Sem
+     tirar das mãos o que se está a escrever. */
+  addEventListener('online', function () {
+    if (!PRAIAS.length) return;
+    if (ficheiroGuardado) refrescarNotas();
+    else if (!ficheiro && !aEsperaDoFicheiro) irBuscarNotas();
+    if (praiaActual && (previsaoDe != null || semPrevisao) && doc.activeElement !== caixa) escolher(praiaActual, true);
+    if (mapaAVista() && !mapaGrande) abrirMapa();
   });
 })();

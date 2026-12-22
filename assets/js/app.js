@@ -1724,9 +1724,8 @@
        repeti-la seis vezes a percorrer a semana. */
     var k = rio ? 'rio' : d.agua == null ? 'sem' : 'mar';
     if (p.getAttribute('data-k') === k) return;
-    p.textContent = rio
-      ? 'Praia de rio: sem dados da água.'
-      : (d.agua == null ? 'Sem dados do mar para esta praia.' : '');
+    /* A mesma frase para um rio, uma ria, uma lagoa, e o mar quando os dados dele falham. */
+    p.textContent = k === 'mar' ? '' : 'Sem dados da água nesta praia.';
     p.setAttribute('data-k', k);
   }
 

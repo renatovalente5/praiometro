@@ -1418,7 +1418,7 @@ def _():
       __pedidos.filter(function(p){ return /marine/.test(p.u); }).length, document.querySelector('#mapa-tipo [aria-checked="true"]').dataset.tipo]""")
     ver(d['nota'] == nota(f, rio['id']) and 'Água do mar' not in x[0] and len(x[0]) == 4, '%s: nota %s com %s' % (d['praia'], d['nota'], ', '.join(x[0])),
         'a praia de rio %s diz %s, com os fatores %s' % (d['praia'], d['nota'], x[0]))
-    ver('Praia de rio' in (d['semMar'] or '') and x[1] and not x[2], 'explica-se («%s»), sem maré e sem pedir o mar' % d['semMar'],
+    ver(d['semMar'] == 'Sem dados da água nesta praia.' and x[1] and not x[2], 'explica-se («%s»), sem maré e sem pedir o mar' % d['semMar'],
         'a praia de rio diz «%s», maré escondida %s, pedidos do mar %s' % (d['semMar'], x[1], x[2]))
     ver(x[3] == 'rio', 'e o mapa passa para as de rio', 'com uma praia de rio aberta, o mapa está em «%s»' % x[3])
     escrever(c, rio['n'])

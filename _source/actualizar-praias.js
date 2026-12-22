@@ -92,6 +92,44 @@ const AGUA_FECHADA = {
      de mar no ponto, encaixa na mais próxima, por longe que esteja. Entrou como
      mar a 30 nov 2026 e foi apanhada a olho. */
   '41.8229,-8.5966': 'Praia Fluvial da Toca: rio Labruja; a API marinha respondeu com o mar a 16 km',
+  /* O RESTO, medido a 22 dez 2026. O «Mar | Rio» do mapa novo pôs isto à vista: Crestuma
+     aparecia em «Mar». Mediu-se a distância de cada praia de mar à costa e a água livre à
+     frente dela, e viu-se no mapa cada uma das que destoavam. */
+  /* Rios, albufeiras e lagoas, longe do mar. */
+  '41.8350,-8.5900': 'Pé do Negro: rio, a 23 km da costa',
+  '41.0690,-8.5028': 'Praia de Crestuma: Douro, a 13 km da foz',
+  '41.0787,-8.5169': 'Praia de Zebreiros: Douro, a 12 km da foz',
+  '41.1256,-8.5630': 'Praia de Gramido: Douro, a 8 km da foz',
+  '37.1971,-8.4989': 'Quinta Amoroso: água doce, a oeste de Silves, a 10 km da costa',
+  '39.6280,-8.9589': 'Parque de Lazer Nascente das Loureiras: uma nascente, a 10 km da costa',
+  '32.7180,-16.9691': 'Poço do Chefe: uma ribeira da serra, a 8 km da costa',
+  '41.7996,-8.7948': 'Lagoa da Esturranha: numa linha de água, a 6 km da costa',
+  '39.9288,-8.8974': 'Lagoa da Ervedeira: água doce, a 4 km da costa',
+  /* Rias e lagoas costeiras, do lado de dentro. */
+  '40.6461,-8.6579': 'Praia da Marinha da Noeirinha: ria de Aveiro, numa antiga salina',
+  '40.7296,-8.6501': 'Praia do Bico: ria de Aveiro, na Murtosa',
+  '40.7538,-8.7015': 'Monte Branco: ria de Aveiro, do lado de dentro da Torreira',
+  '40.8460,-8.6616': 'Praia Vela Areinho: ria de Aveiro, em Ovar',
+  '40.6405,-8.7277': 'Praia Jardim de Oudinot: ria de Aveiro, no canal do porto',
+  '39.4236,-9.2092': 'Praia do Penedo Furado: Lagoa de Óbidos',
+  '39.4277,-9.2203': 'Praia das Rolotes: Lagoa de Óbidos',
+  '39.4151,-9.2210': 'Praia do Chico Nega: Lagoa de Óbidos',
+  '39.4167,-9.2215': 'Chico Nega: Lagoa de Óbidos',
+  '37.0065,-7.9415': 'Praia dos Tesos: Ria Formosa, junto à cidade de Faro',
+  '37.0234,-7.8674': 'Mar Moto: Ria Formosa, em Olhão',
+  /* Estuários, longe da barra: o Mar da Palha, o Sado e o Minho. As da boca do Tejo
+     (Oeiras, Trafaria) e a Angrinha, à entrada do Arade, ficam como mar. */
+  '38.6731,-9.1498': 'Praia da Mutela: Tejo, a montante de Cacilhas',
+  '38.6440,-9.1053': 'Praia do Seixal: Tejo',
+  '38.6450,-9.0864': 'Praia da Velha: Tejo, no Seixal',
+  '38.6473,-9.0973': 'Praia dos Barcos: Tejo, no Seixal',
+  '38.6589,-9.0920': 'Praia do Clube Naval: Tejo, no Barreiro, ao lado da de Alburrica',
+  '38.6563,-9.0905': 'Praia do Mexilhoeiro: Tejo, no Barreiro',
+  '38.6416,-9.0649': 'Praia de Copacabana: rio Coina, no Barreiro',
+  '38.6674,-9.0280': 'Praia da Gorda: Tejo, na Moita',
+  '38.7283,-9.0113': 'Praia do Samouco: Tejo, em Alcochete',
+  '38.5034,-8.8447': 'Praia da Graça: Sado, em Setúbal',
+  '41.8909,-8.8249': 'Pedras Ruivas: Minho, em Seixas, a 4 km da foz',
 };
 
 /* OS NOMES DO OSM QUE NÃO SÃO O NOME DA PRAIA, e o que o site mostra.

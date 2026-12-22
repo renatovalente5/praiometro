@@ -41,7 +41,7 @@
 
   /* superfícies */
   --fundo: #f3f7fa;        /* Espuma */
-  --carta: #ffffff;
+  --carta: #ffffff;        --flutua: #ffffff;   /* a cápsula, por cima dos cartões */
   --carta-2: #eaf3f8;      /* Céu */
   --borda: #dce6ed;
   --tinta: #0e1b24;
@@ -86,7 +86,7 @@
   :root {
     --marca: #9fd3ee;
     --fundo: #061620;      /* Noite */
-    --carta: #0d2330;
+    --carta: #0d2330;     --flutua: #17364a;   /* um tom acima do cartão, para se ver */
     --carta-2: #123044;
     --borda: #1e3a4c;
     --tinta: #eaf3f8;
@@ -674,7 +674,7 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 /* Só no telemóvel. Opaca e do tamanho dos dois desenhos: nada se lê por trás. */
 .capsula {
   position: fixed; z-index: 20; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
-  display: flex; gap: 4px; padding: 5px; border-radius: 999px; background: var(--carta); box-shadow: var(--sombra-alta);
+  display: flex; gap: 4px; padding: 5px; border-radius: 999px; background: var(--flutua); box-shadow: var(--sombra-alta);
 }
 .capsula__um { display: grid; place-items: center; width: 68px; height: 48px; border-radius: 999px; color: var(--tinta-2); transition: background var(--t), color var(--t); }
 .capsula__um svg { width: 26px; height: 26px; }

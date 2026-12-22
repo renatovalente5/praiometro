@@ -2043,7 +2043,7 @@
       m.escolher(p ? p.i : null);
       if (p && ir) levar(p.i);
     });
-    if (p) pedirNotas([p], function () { desenharDias(); pintarMapa(); });
+    if (p) pedirNotas([p], function () { desenharDias(); pintarMapa(); }, true);   // a nota de agora, a mesma que vai estar no cartão
   }
 
   /* As duas ilhas ao lado do continente, com a melhor nota do dia. */

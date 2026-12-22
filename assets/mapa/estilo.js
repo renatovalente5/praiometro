@@ -26,14 +26,21 @@
     }
   };
 
-  /* Os nomes do país inteiro, à mão: os da costa ficam do lado de terra, para
-     não taparem as pastilhas. De perto entram os dos mosaicos. */
+  /* Os nomes do país inteiro, à mão. Os da costa fogem das pastilhas: ficam do
+     lado de terra com as praias de mar, e do lado do mar com as de rio. De perto
+     entram os dos mosaicos. */
   var CIDADES = [
     ['Viana do Castelo', -8.834, 41.694, 'left'], ['Porto', -8.62, 41.15, 'left'], ['Aveiro', -8.65, 40.64, 'left'],
     ['Figueira da Foz', -8.86, 40.15, 'left'], ['Lisboa', -9.13, 38.74, 'left'], ['Sines', -8.87, 37.956, 'left'],
     ['Faro', -7.93, 37.03, 'bottom'], ['Bragança', -6.70, 41.806, 'right'], ['Viseu', -7.91, 40.657, 'center'],
     ['Castelo Branco', -7.49, 39.823, 'center'], ['Évora', -7.91, 38.571, 'center'], ['Beja', -7.863, 38.015, 'center']
   ];
+  var DO_MAR = { left: 'right', bottom: 'top' };
+  function cidadesGeo(tipo) {
+    return { type: 'FeatureCollection', features: CIDADES.map(function (c) {
+      return { type: 'Feature', properties: { nome: c[0], lado: tipo === 'rio' && DO_MAR[c[3]] || c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
+    }) };
+  }
 
   /* [oeste, sul], [leste, norte] */
   var VISTAS = {
@@ -61,9 +68,9 @@
   }
 
   /* `o`: { escuro, mosaicos (endereço com a barra do fim), espanha (endereço
-     ou GeoJSON), terras (o terras.json), letra: { forte, media } } e, só na app,
-     glyphs, sprite (as letras e as pastilhas em ficheiro) e praias (o GeoJSON
-     com que abre) */
+     ou GeoJSON), terras (o terras.json), tipo ('mar' ou 'rio'), letra: { forte,
+     media } } e, só na app, glyphs, sprite (as letras e as pastilhas em
+     ficheiro) e praias (o GeoJSON com que abre) */
   function estilo(o) {
     var t = o.escuro ? TEMAS.escuro : TEMAS.claro, L = o.letra;
     var terras = o.terras || [];
@@ -76,10 +83,9 @@
         espanha: { type: 'geojson', data: o.espanha },
         terras: { type: 'geojson', data: { type: 'FeatureCollection', features: terras.map(function (x) {
           return { type: 'Feature', geometry: { type: 'Point', coordinates: [x[1], x[2]] }, properties: { nome: x[0], lado: x[3], mar: x[4], peso: x[5] } }; }) } },
-        cidades: { type: 'geojson', data: { type: 'FeatureCollection', features: CIDADES.map(function (c) {
-          return { type: 'Feature', properties: { nome: c[0], lado: c[3] }, geometry: { type: 'Point', coordinates: [c[1], c[2]] } };
-        }) } },
-        praias: { type: 'geojson', data: o.praias || { type: 'FeatureCollection', features: [] } }
+        cidades: { type: 'geojson', data: cidadesGeo(o.tipo) },
+        praias: { type: 'geojson', data: o.praias || { type: 'FeatureCollection', features: [] } },
+        lugar: { type: 'geojson', data: lugarGeo([]) }
       },
       layers: [
         { id: 'mar', type: 'background', paint: { 'background-color': t.mar } }
@@ -151,7 +157,14 @@
                     'text-size': ['step', ['zoom'], porCor(13.5, 13, 11.5, 11.5), DE_PERTO, 12.5], 'text-max-width': 40,
                     'symbol-sort-key': ['-', 0, ['get', 'n']], 'symbol-z-order': 'source',
                     'icon-padding': lin([5.5, 7.5, 7, 3.5, 9, 1.5]), 'text-padding': 0 },
-          paint: { 'text-color': t.numero } }
+          paint: { 'text-color': t.numero } },
+        /* O nome da praia marcada desenha-se por cima do mapa, fora do motor, e as
+           pastilhas vizinhas espreitavam por baixo dele. Esta camada não se vê, mas
+           ocupa-lhe o lugar (lugarGeo), e o motor tira de lá as outras. Vai em
+           último: os lugares dão-se de cima para baixo. */
+        { id: 'lugar', type: 'symbol', source: 'lugar',
+          layout: { 'icon-image': 'pastilha-sem', 'icon-offset': ['array', 'number', 2, ['get', 'o']], 'icon-allow-overlap': true, 'icon-padding': 0 },
+          paint: { 'icon-opacity': .004 } }   /* a zero, o motor da app nem lhe dava lugar */
       ])
     };
     /* As sedes dos concelhos com praias (_build/terras.mjs): por cima das outras
@@ -161,7 +174,7 @@
     var LADOS = { n: ['bottom', 'bottom-right', 'bottom-left'], s: ['top', 'top-right', 'top-left'],
                   e: ['left', 'bottom-left', 'top-left'], o: ['right', 'bottom-right', 'top-right'], '': ['center', 'bottom', 'top', 'left', 'right'] };
     Object.keys(LADOS).forEach(function (l) {
-      s.layers.splice(s.layers.length - 1, 0,
+      s.layers.splice(s.layers.length - 2, 0,
         { id: 'terras-' + (l || 'c'), type: 'symbol', source: 'terras', minzoom: 7.6,
           filter: ['all', ['==', ['get', 'lado'], l], ['any', ['==', ['get', 'mar'], 1], ['>=', ['zoom'], 9]]],
           layout: { 'text-field': ['get', 'nome'], 'text-font': [L.media], 'text-size': lin([7.6, 12, 11, 13.5, 14, 15]),
@@ -191,5 +204,20 @@
     return { type: 'FeatureCollection', features: fs };
   }
 
-  raiz.EstiloMapa = { TEMAS: TEMAS, CIDADES: CIDADES, VISTAS: VISTAS, DE_PERTO: DE_PERTO, PASTILHA: PASTILHA, pastilha: pastilha, estilo: estilo, praiasGeo: praiasGeo };
+  /* O retângulo de cada etiqueta, { la, lo, w, h, dx }, coberto com pastilhas
+     encostadas: a etiqueta acaba 9 px acima da praia e pode estar chegada para o
+     lado (dx). */
+  function lugarGeo(etiquetas) {
+    var fs = [], L = PASTILHA.largura;
+    etiquetas.forEach(function (e) {
+      var quantas = Math.max(1, Math.ceil(e.w / L)), passo = quantas > 1 ? (e.w - L) / (quantas - 1) : 0;
+      for (var k = 0; k < quantas; k++) {
+        fs.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [e.lo, e.la] },
+          properties: { o: [Math.round(e.dx - e.w / 2 + L / 2 + k * passo), Math.round(-9 - e.h / 2)] } });
+      }
+    });
+    return { type: 'FeatureCollection', features: fs };
+  }
+
+  raiz.EstiloMapa = { TEMAS: TEMAS, CIDADES: CIDADES, VISTAS: VISTAS, DE_PERTO: DE_PERTO, PASTILHA: PASTILHA, pastilha: pastilha, estilo: estilo, praiasGeo: praiasGeo, cidadesGeo: cidadesGeo, lugarGeo: lugarGeo };
 })(typeof window !== 'undefined' ? window : globalThis);

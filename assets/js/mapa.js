@@ -53,7 +53,7 @@
 
       function estilo() {
         return E.estilo({ escuro: escuro, mosaicos: new URL(o.mosaicos || '/mosaicos/', location.href).href,
-                          espanha: espanha, terras: terras, letra: { forte: 'Onest Bold', media: 'Onest Medium' } });
+                          espanha: espanha, terras: terras, tipo: tipo, letra: { forte: 'Onest Bold', media: 'Onest Medium' } });
       }
       var mapa = new ML.Map({
         container: alvo, style: estilo(),
@@ -130,6 +130,15 @@
         tapadas.forEach(por(false));
         tapadas = [etiquetas.escolhida, etiquetas.sobre].filter(Boolean).map(function (a) { return a.i; });
         tapadas.forEach(por(true));
+        darLugar();
+      }
+      /* E as vizinhas que lhe ficavam por baixo também não. */
+      function darLugar() {
+        var l = mapa.getSource('lugar');
+        if (l) l.setData(E.lugarGeo([etiquetas.escolhida, etiquetas.sobre].filter(Boolean).map(function (a) {
+          var p = o.praias[a.i];
+          return { la: p.la, lo: p.lo, w: a.w, h: a.h, dx: a.dx };
+        })));
       }
       function etiqueta(qual, i) { mudarEtiqueta(qual, i); tapar(); }
       function mudarEtiqueta(qual, i) {
@@ -166,6 +175,7 @@
         a.dx = dx;
         a.marca.setOffset([dx, -9]);
         a.b.style.setProperty('--ponta', -dx + 'px');
+        darLugar();
       }
       mapa.on('move', function () {
         if (etiquetas.escolhida) encostar(etiquetas.escolhida);
@@ -217,7 +227,10 @@
         mapa: mapa,
         pintar: function (n, novoTipo) {
           if (n) nota = n;
-          if (novoTipo) tipo = novoTipo;
+          if (novoTipo && novoTipo !== tipo) {
+            tipo = novoTipo;
+            if (mapa.getSource('cidades')) mapa.getSource('cidades').setData(E.cidadesGeo(tipo));
+          }
           if (mapa.getSource('praias')) mapa.getSource('praias').setData(dados());
           if (escolhida != null) etiqueta('escolhida', escolhida);
         },

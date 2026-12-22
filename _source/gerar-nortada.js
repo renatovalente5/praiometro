@@ -77,8 +77,12 @@ function grafico() {
   }
   const excesso = nomes[nomes.length - 1].y - (HT - MB);
   if (excesso > 0) nomes.forEach(n => { n.y -= excesso; });
+  /* A cor vai num traço à frente do nome, e não nas letras: com 11 px, metade das
+     cores das linhas não se lia no fundo da página (e no escuro quase nenhuma). */
   nomes.forEach(n => {
-    p.push(`<text x="${ML + gw + 6}" y="${n.y.toFixed(1)}" class="g-nome" fill="${CORES[n.i]}">${esc(n.r)}</text>`);
+    const xn = ML + gw + 6, yn = n.y - 3.8;
+    p.push(`<line x1="${xn}" y1="${yn.toFixed(1)}" x2="${xn + 9}" y2="${yn.toFixed(1)}" stroke="${CORES[n.i]}" stroke-width="2.6" stroke-linecap="round"/>`);
+    p.push(`<text x="${xn + 15}" y="${n.y.toFixed(1)}" class="g-nome">${esc(n.r)}</text>`);
   });
   p.push(`<text x="${ML - 30}" y="${MT - 2}" class="g-eixo">km/h</text>`);
   p.push('</svg></div>');

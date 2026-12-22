@@ -119,7 +119,7 @@
 .grafico { width: 100%; height: auto; margin: 1rem 0 .4rem; overflow: visible; }
 .g-linha { stroke: var(--borda); stroke-width: 1; }
 .g-eixo { font-size: 11px; fill: var(--tinta-3); font-family: var(--f); }
-.g-nome { font-size: 11px; font-weight: 700; font-family: var(--f); }
+.g-nome { font-size: 11px; font-weight: 700; font-family: var(--f); fill: var(--tinta-2); }
 .g-janela { fill: var(--amarelo-luz); opacity: .5; }
 /* Num telemóvel os nomes das regiões à direita não cabem; o gráfico rola. */
 .grafico-rolo { overflow-x: auto; margin: 1rem 0 1.4rem; }

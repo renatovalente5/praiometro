@@ -3334,7 +3334,8 @@ def verificar_producao():
     import urllib.error, urllib.request
 
     def codigo(caminho):
-        pedido = urllib.request.Request('https://praiometro.pt' + caminho, method='HEAD')
+        # com o nome que o urllib se dá («Python-urllib»), a Cloudflare responde 403 a tudo
+        pedido = urllib.request.Request('https://praiometro.pt' + caminho, method='HEAD', headers={'User-Agent': 'Mozilla/5.0 (verificar.py)'})
         try:
             return urllib.request.urlopen(pedido, timeout=15).status
         except urllib.error.HTTPError as e:

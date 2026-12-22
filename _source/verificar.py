@@ -1798,10 +1798,11 @@ def terra(c, px=None):
     return sum(1 for x, y in q if max(abs(a - b) for a, b in zip(px(x, y) or (0, 0, 0), certa)) <= 6)
 
 
-# As pastilhas das outras praias que espreitam por baixo do nome da escolhida.
+# O que espreita por baixo do nome da praia escolhida: pastilhas das outras e nomes de terras.
 _ESPREITAM = r"""(function(){ var m = __mapa.mapa, t = document.getElementById('mapa-tela').getBoundingClientRect(), e = document.querySelector('#mapa .etiqueta').getBoundingClientRect(), v = {};
-  m.queryRenderedFeatures({layers: ['pastilhas']}).forEach(function(f){ var q = m.project(f.geometry.coordinates), x = q.x + t.left, y = q.y + t.top;
-    if(x + 11 > e.left && x - 11 < e.right && y + 7 > e.top && y - 7 < e.bottom) v[f.properties.nome + ', ' + f.properties.n] = 1; }); return Object.keys(v); })()"""
+  var letras = m.getStyle().layers.filter(function(l){ return l.type === 'symbol' && l.id !== 'lugar'; }).map(function(l){ return l.id; });
+  m.queryRenderedFeatures([[e.left - t.left + 1.5, e.top - t.top + 1.5], [e.right - t.left - 1.5, e.bottom - t.top - 1.5]], {layers: letras}).forEach(function(f){
+    var p = f.properties; v[(p.nome || p.name) + (p.n == null ? '' : ', ' + p.n)] = 1; }); return Object.keys(v); })()"""
 
 
 # A etiqueta da praia escolhida (o nome, a nota e a seta) não pode sair do mapa nem
@@ -1836,14 +1837,15 @@ def _():
         # A praia com etiqueta não leva também a pastilha (era a nota duas vezes), e as
         # vizinhas que lhe ficavam por baixo saem.
         com, sem, maus = cheias(c, p[:1])[0], None, []
-        for x in p[:4]:
-            c.js('__mapa.escolher(%d)' % x['i'])
+        # Na Costa Nova eram o Porto e Aveiro que ficavam a meio (22 dez 2026).
+        for i in [x['i'] for x in p[:4]] + [q['i'] for q in PRAIAS if q['n'] == 'Praia da Costa Nova']:
+            c.js('__mapa.escolher(%d)' % i)
             time.sleep(.5)
             if not esperar(c, _ESPREITAM + '.length === 0', 4):
-                maus.append('%s: %s' % (PRAIAS[x['i']]['n'], c.js(_ESPREITAM)))
+                maus.append('%s: %s' % (PRAIAS[i]['n'], c.js(_ESPREITAM)))
             sem = cheias(c, p[:1])[0] if sem is None else sem
         c.js('__mapa.escolher(null)')
-        ver(not maus, '%s: por baixo do nome da escolhida não espreita nenhuma' % rot, '%s: por baixo do nome da praia escolhida espreitam outras: %s' % (rot, maus))
+        ver(not maus, '%s: por baixo do nome da escolhida não espreita nada' % rot, '%s: por baixo do nome da praia escolhida espreita: %s' % (rot, maus))
         ver(com > .4 and sem < .2, '%s: e a que tem o nome escrito fica só com o ponto' % rot, '%s: com a etiqueta por cima, a pastilha de %s continua lá (%.0f %% da cor dela, e sem etiqueta %.0f %%)' % (rot, PRAIAS[p[0]['i']]['n'], sem * 100, com * 100))
         # Todas as praias de mar do continente, uma a uma, com o país à vista.
         ids = [q['i'] for q in PRAIAS if q['m'] and q['r'] not in ('Açores', 'Madeira')]
@@ -2506,7 +2508,7 @@ def _():
                 '%s: e o mapa vai lá, com o sítio marcado' % rot, '%s: o mapa não foi até quem carregou no alfinete' % rot)
         tecla(c, 'Enter')
         ver(cartao(c, certos[0]['id'])['praia'] == certos[0]['n'], '%s: e o Enter abre a primeira' % rot, '%s: o Enter não abriu a mais perto' % rot)
-        # Longe de tudo, e sem autorização: diz-se, e a lista não se abre. De página
+        # Longe de tudo, sem posição e sem autorização: diz-se, e a lista não se abre. De página
         # nova, porque o site aceita uma posição com cinco minutos.
         c.js("localStorage.clear()")
         ir(c, '/')
@@ -2514,6 +2516,12 @@ def _():
         clicar(c, '#perto')
         esperar(c, "document.getElementById('procura-estado').textContent", 8)
         ver(ler(c)['estado'] == 'Não há praias perto de ti.' and not sugestoes(c), '%s: em Paris, «%s»' % (rot, ler(c)['estado']), '%s: em Paris diz «%s», com %d sugestões' % (rot, ler(c)['estado'], len(sugestoes(c))))
+        # Autorizada, mas o aparelho não a soube dar: não é falta de autorização.
+        c.cmd('Emulation.setGeolocationOverride')
+        ir(c, '/')
+        clicar(c, '#perto')
+        esperar(c, "document.getElementById('procura-estado').textContent", 12)
+        ver(ler(c)['estado'] == 'Não consegui saber onde estás.' and not sugestoes(c), '%s: sem posição, «%s»' % (rot, ler(c)['estado']), '%s: sem posição diz «%s»' % (rot, ler(c)['estado']))
         c.cmd('Browser.setPermission', permission={'name': 'geolocation'}, setting='denied', origin=c.base)
         ir(c, '/')
         clicar(c, '#perto')

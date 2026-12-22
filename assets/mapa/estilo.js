@@ -220,16 +220,23 @@
   }
 
   /* O retângulo de cada etiqueta, { la, lo, w, h, dx }, coberto com pastilhas
-     encostadas: a etiqueta acaba 9 px acima da praia e pode estar chegada para o
-     lado (dx). */
+     encostadas, em largura e em altura (a etiqueta é mais alta do que uma): ela
+     acaba 9 px acima da praia e pode estar chegada para o lado (dx). */
   function lugarGeo(etiquetas) {
-    var fs = [], L = PASTILHA.largura;
+    function centros(todo, peca) {
+      if (todo <= peca) return [todo / 2];
+      var n = Math.ceil(todo / peca), r = [];
+      for (var k = 0; k < n; k++) r.push(peca / 2 + k * (todo - peca) / (n - 1));
+      return r;
+    }
+    var fs = [];
     etiquetas.forEach(function (e) {
-      var quantas = Math.max(1, Math.ceil(e.w / L)), passo = quantas > 1 ? (e.w - L) / (quantas - 1) : 0;
-      for (var k = 0; k < quantas; k++) {
-        fs.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [e.lo, e.la] },
-          properties: { o: [Math.round(e.dx - e.w / 2 + L / 2 + k * passo), Math.round(-9 - e.h / 2)] } });
-      }
+      centros(e.w, PASTILHA.largura).forEach(function (x) {
+        centros(e.h, PASTILHA.altura).forEach(function (y) {
+          fs.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [e.lo, e.la] },
+            properties: { o: [Math.round(e.dx - e.w / 2 + x), Math.round(-9 - e.h + y)] } });
+        });
+      });
     });
     return { type: 'FeatureCollection', features: fs };
   }

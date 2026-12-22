@@ -603,9 +603,9 @@
         });
       }
       if (!chegaOMapa) mostrar();
-    }, function () {
+    }, function (e) {
       b.removeAttribute('aria-busy');
-      estado.textContent = 'Sem acesso à localização.';
+      estado.textContent = e.code === 1 ? 'Sem acesso à localização.' : 'Não consegui saber onde estás.';
     }, { timeout: 10000, maximumAge: 300000 });
   });
 

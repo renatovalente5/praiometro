@@ -1,161 +1,663 @@
 # -*- coding: utf-8 -*-
-"""Bateria de verificação do Praiómetro."""
-import base64, json, os, re, socket, socketserver, sys, threading, http.server, time
-RAIZ=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(RAIZ,'_source'))
+"""Bateria de browser do Praiómetro: abre o site num Chrome a sério e mede-o.
+
+    node _build/gerar.js                            primeiro: mede-se também o _site/
+    python3 _source/verificar.py                    a bateria toda
+    SECCOES=2,4,6g python3 _source/verificar.py     só estas secções
+
+SAI COM 0 (mediu e está bem), 1 (encontrou defeitos) ou 2 (não conseguiu medir).
+O 2 existe para a falta de rede de terceiros não passar por defeito do site.
+
+O TEMPO É DE ENSAIO em todas as secções menos na 0: quem responde pela
+Open-Meteo é o `_ENSAIO`, aqui em baixo, dentro do próprio browser. A quota
+dela é por IP, e com tempo a sério não se consegue pedir chuva só à tarde. A
+secção 0 é a que prova que a API verdadeira ainda responde como o site espera.
+"""
+import atexit, base64, html as _html, http.server, json, math, os, re, subprocess, sys
+import threading, time, traceback, urllib.parse as _up
+from datetime import datetime, timedelta
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SITE = os.path.join(RAIZ, '_site')
+sys.path.insert(0, os.path.join(RAIZ, '_source'))
 from cdp import Chrome, descodificar_png, porta_livre
-def livre():
-    """Uma porta livre que este processo ainda não deu a ninguém.
 
-    O `bind(0)` sozinho reutiliza portas recém-libertadas, e este ficheiro abre
-    e fecha mais de vinte Chromes: dois seguidos apanhavam a mesma porta e o
-    segundo ligava-se ao alvo do primeiro, que estava a morrer. Reaproveita-se
-    a mesma contabilidade do cdp.py, para os servidores HTTP daqui e os Chromes
-    de lá não se atropelarem."""
-    return porta_livre()
-class Q(http.server.SimpleHTTPRequestHandler):
-    """O servidor tem de ser DE VÁRIAS LINHAS, e isto custou quatro corridas.
 
-    Estava um `socketserver.TCPServer`, que atende UMA ligação de cada vez. O
-    Chrome faz *preconnect*: abre sockets adiantados sem mandar pedido nenhum,
-    para o caso de precisar deles. O servidor aceitava um desses e ficava
-    bloqueado no `readline()` à espera de uma linha de pedido que nunca vinha —
-    e tudo o resto atrás dele na fila.
+def ler_ficheiro(*partes):
+    with open(os.path.join(*partes), encoding='utf8') as f:
+        return f.read()
 
-    O sintoma era o `Page.navigate` a esgotar os 90s do socket do DevTools,
-    sempre num Chrome novo e sempre a meio da bateria, o que apontava para todo
-    o lado menos para aqui: o Chrome respondia ao `Runtime.evaluate` e só
-    empatava a navegar, porque o `Page.navigate` só volta quando a resposta
-    começa a chegar. Nas minhas experiências locais nunca aconteceu por acaso —
-    tinha lá um `ThreadingHTTPServer`.
 
-    O `timeout` é a segunda fechadura: uma ligação muda deixa de prender uma
-    linha para sempre, mesmo que apareça outra maneira de o Chrome as abrir.
-    """
+PRAIAS = json.loads(ler_ficheiro(RAIZ, 'data', 'praias.json'))
+for _i, _p in enumerate(PRAIAS):
+    _p['i'], _p['id'] = _i, '%.4f,%.4f' % (_p['la'], _p['lo'])
+PORID = {p['id']: p for p in PRAIAS}
+# O cadeado dos endereços: slug -> coordenada, e coordenada -> slug.
+CADEADO = json.loads(ler_ficheiro(RAIZ, '_build', 'dados', 'slugs.json'))
+SLUG_ID = {v['slug']: k for k, v in CADEADO.items()}
+ID_SLUG = {k: v['slug'] for k, v in CADEADO.items()}
+# As praias de que as secções se servem.
+FURADOURO, MATOSINHOS, NAZARE = '40.8752,-8.6768', '41.1765,-8.6936', '39.5971,-9.0749'
+
+# ------------------------------------------------------------- resultados
+falhas, naoMedido = [], []
+
+
+def erro(m):
+    falhas.append(m)
+    print('   ✗ ' + m, flush=True)
+
+
+def semMedida(m):
+    """O que não se conseguiu medir não é um defeito, e não conta como tal."""
+    naoMedido.append(m)
+    print('   · ' + m, flush=True)
+
+
+def ver(verdade, bem, mal):
+    """Uma verificação: diz o que ficou provado, ou então o defeito."""
+    if verdade:
+        print('  ✓ ' + bem, flush=True)
+    else:
+        erro(mal)
+    return bool(verdade)
+
+
+# --------------------------------------------------------------- servidor
+def _ler_redirects():
+    """O _site/_redirects, que é o que a Cloudflare lê: o primeiro que casa vale."""
+    r, f = {}, os.path.join(SITE, '_redirects')
+    for l in (ler_ficheiro(f).splitlines() if os.path.exists(f) else []):
+        c = l.split()
+        if len(c) >= 2 and not l.startswith('#') and c[0] not in r:
+            r[c[0]] = (c[1], int(c[2]) if len(c) > 2 else 302)
+    return r
+
+
+REENCAMINHAR = _ler_redirects()
+
+
+class Pedido(http.server.SimpleHTTPRequestHandler):
+    """O que a Cloudflare faz com esta pasta: /<slug>/ e /mapa/ são páginas, os
+    endereços antigos são um 301 e o /notas.json é o que a secção mandar.
+
+    O `timeout` solta as ligações mudas: o Chrome abre-as adiantadas, sem mandar
+    pedido, e uma só prendia o servidor."""
     timeout = 20
     protocol_version = 'HTTP/1.0'
-    def log_message(self,*a): pass
+    notas = None            # None: não há (404). Bytes: é isto que se serve.
+    presos = {}             # {começo do caminho: Event}: fica por responder até ele se soltar.
+    recusar = None          # os caminhos que começam assim levam um 503.
+    pedidos = []
+
+    def log_message(self, *a):
+        pass
+
     def translate_path(self, path):
-        """AS PÁGINAS DE PRAIA NÃO EXISTEM NA RAIZ DO REPOSITÓRIO: são geradas
-        no _site/ pelo _build/gerar.js, uma por praia, em /<slug>/. Aqui
-        serve-se a entrada para qualquer /<slug>/ do cadeado — é exactamente o
-        que o service worker faz sem rede, e é o app.js que lê a praia do
-        caminho. O <head> das páginas geradas mede-se contra o _site/ (secções
-        1b, 6f e 8)."""
         p = path.split('?', 1)[0].split('#', 1)[0]
         m = re.match(r'^/([a-z0-9]+(?:-[a-z0-9]+)*)/?$', p)
-        if m and m.group(1) in SLUG_ID:
-            return os.path.join(RAIZ, 'index.html')
+        if m and self.directory == RAIZ:
+            if m.group(1) in SLUG_ID:           # as páginas de praia só existem no _site/
+                return os.path.join(RAIZ, 'index.html')
+            if m.group(1) == 'mapa':
+                return os.path.join(SITE, 'mapa', 'index.html')
         return super().translate_path(path)
+
+    def _responder(self, codigo, corpo=b'', tipo='text/plain', **mais):
+        self.send_response(codigo)
+        self.send_header('Content-Type', tipo)
+        self.send_header('Content-Length', str(len(corpo)))
+        for k, v in mais.items():
+            self.send_header(k.replace('_', '-'), v)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(corpo)
+
     def send_head(self):
-        """OS ENDEREÇOS ANTIGOS DAS PRAIAS (desde 30 nov 2026): uma praia que
-        mudou de nome, ou que se juntou a outra, responde com um 301 para a de
-        hoje. No ar é a Cloudflare que o faz, a partir do _site/_redirects; aqui
-        lê-se ESSE ficheiro, e não o cadeado, para a bateria provar o que vai
-        para o ar."""
         p = self.path.split('?', 1)[0].split('#', 1)[0]
+        Pedido.pedidos.append(p)
         if p in REENCAMINHAR:
             destino, codigo = REENCAMINHAR[p]
-            self.send_response(codigo)
-            self.send_header('Location', destino)
-            self.send_header('Content-Length', '0')
-            self.end_headers()
-            return None
+            return self._responder(codigo, Location=destino)
+        for comeco, evento in list(Pedido.presos.items()):
+            if p.startswith(comeco):
+                evento.wait(300)
+        if Pedido.recusar and p.startswith(Pedido.recusar):
+            return self._responder(503)
+        if p == '/notas.json' and Pedido.notas is not None:
+            return self._responder(200, Pedido.notas, 'application/json', Cache_Control='no-store')
         return super().send_head()
-def _ler_redirects():
-    f = os.path.join(RAIZ, '_site', '_redirects')
-    r = {}
-    if os.path.exists(f):
-        for l in open(f, encoding='utf8'):
-            l = l.strip()
-            if not l or l.startswith('#'):
-                continue
-            c = l.split()
-            # O primeiro que casa é o que vale, como na Cloudflare.
-            if len(c) >= 2 and c[0] not in r:
-                r[c[0]] = (c[1], int(c[2]) if len(c) > 2 else 302)
-    return r
-REENCAMINHAR = _ler_redirects()
-# O cadeado dos endereços: slug -> coordenada, e coordenada -> slug.
-_cadeado = json.load(open(os.path.join(RAIZ, '_build', 'dados', 'slugs.json'), encoding='utf8'))
-SLUG_ID = {v['slug']: k for k, v in _cadeado.items()}
-ID_SLUG = {k: v['slug'] for k, v in _cadeado.items()}
-class Servidor(http.server.ThreadingHTTPServer):
-    """E A FILA À PORTA TEM DE CABER UMA PÁGINA INTEIRA.
 
-    O `socketserver` escuta com uma fila de 5 (`request_queue_size`). Em
-    HTTP/1.0 o Chrome abre uma ligação por ficheiro, várias de cada vez, e no
-    macOS as que já não cabem na fila levam RESET: o Chrome dá
-    `net::ERR_SOCKET_NOT_CONNECTED`, a página arranca sem o app.js ou sem a
-    lista de praias, e a bateria parava em «não medido» sem defeito nenhum no
-    site — foi assim a 28 nov, na secção 4. Medido nesse dia: rajadas de 20
-    ligações perdiam 29 % com a fila de 5, e nenhuma com 64.
-    """
+
+class Servidor(http.server.ThreadingHTTPServer):
+    # A fila por omissão é de 5, e uma página abre mais ligações do que isso: as
+    # que não cabiam levavam reset, e o site arrancava sem o app.js.
     request_queue_size = 64
-PORTA=livre()
-srv=Servidor(('127.0.0.1',PORTA), lambda *a,**k: Q(*a,directory=RAIZ,**k))
-srv.daemon_threads = True
-threading.Thread(target=srv.serve_forever,daemon=True).start()
+    daemon_threads = True
+
+    def handle_error(self, pedido, quem):
+        pass            # o browser fechou a ligação a meio: não interessa a ninguém
+
+
+def servir(pasta, porta=None):
+    s = Servidor(('127.0.0.1', porta or porta_livre()),
+                 lambda *a, **k: Pedido(*a, directory=pasta, **k))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s
+
+
+srv = servir(RAIZ)
+BASE = 'http://127.0.0.1:%d' % srv.server_address[1]
+
+# ------------------------------------------------------- o tempo de ensaio
+# Corre no browser (antes da página, no lugar do `fetch` para a Open-Meteo) e no
+# Node (para escrever o /notas.json). O tempo de cada praia sai da coordenada e
+# do dia: as duas contas dão o mesmo, e a lista e o cartão têm de bater certo.
+#
+# `window.__forcar = {'<la,lo>' ou '*': {<dia> ou '*': {manha:{…}, tarde:{…}} ou {…}}}`
+# escolhe o tempo; `window.__rede = {atraso, falhar}` faz de rede lenta ou morta.
+_ENSAIO = r"""(function (g) {
+  'use strict';
+  var BASE = '%(base)s', DIA = 864e5, desvio = %(desvio)d;
+  if (desvio && g.document) {
+    var D = g.Date, F = function () { return arguments.length ? new (D.bind.apply(D, [null].concat([].slice.call(arguments))))() : new D(D.now() + desvio); };
+    F.prototype = D.prototype; F.parse = D.parse; F.UTC = D.UTC; F.now = function () { return D.now() + desvio; };
+    g.Date = F;
+  }
+  function meioDia(iso) { return Date.parse(iso + 'T12:00:00Z'); }
+  function acaso(s) {
+    for (var h = 0x811c9dc5, i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
+    return (h >>> 0) / 4294967296;
+  }
+  var CLIMA = {
+    bom:  { ceu: [5, 28],  vento: [7, 15],  ar: [25, 31], prob: [0, 6],   mm: 0 },
+    meio: { ceu: [45, 60], vento: [19, 23], ar: [22, 24], prob: [8, 18],  mm: 0 },
+    mau:  { ceu: [85, 99], vento: [29, 35], ar: [17, 19], prob: [45, 65], mm: .6 }
+  };
+  var PARES = [[.40, 'bom', 'bom'], [.55, 'bom', 'meio'], [.65, 'bom', 'mau'], [.80, 'meio', 'meio'], [.90, 'meio', 'mau'], [2, 'mau', 'mau']];
+  /* O tempo de uma parte do dia; `k` são os dias desde BASE. */
+  function parte(id, k, qual) {
+    var f = g.__forcar || {}, de = f[id] || f['*'], d = de && (de[k] || de['*']);
+    var x = (d && (d.manha || d.tarde ? d[qual] : d)) || {};
+    var r = acaso(id + '|' + k), par = PARES.filter(function (q) { return r < q[0]; })[0];
+    var c = CLIMA[x.clima || par[qual === 'manha' ? 1 : 2]];
+    var s = function (n, v) { return v[0] + (v[1] - v[0]) * acaso(id + '|' + k + '|' + qual + '|' + n); };
+    var p = { ceu: s('c', c.ceu), vento: s('v', c.vento), ar: s('a', c.ar), prob: s('p', c.prob), mm: c.mm, codigo: 0 };
+    for (var n in x) p[n] = x[n];
+    if (p.rajada == null) p.rajada = p.vento * 1.7;
+    if (!p.codigo) p.codigo = p.mm > 0 ? 61 : p.ceu > 80 ? 3 : p.ceu > 30 ? 2 : 0;
+    return p;
+  }
+  var d1 = function (v) { return Math.round(v * 10) / 10; };
+  var feitas = {};
+  function horas(dia0, nd) {
+    if (feitas[dia0 + nd]) return feitas[dia0 + nd];
+    var r = [];
+    for (var k = 0; k < nd; k++) {
+      var d = new Date(meioDia(dia0) + k * DIA).toISOString().slice(0, 10);
+      for (var h = 0; h < 24; h++) r.push(d + 'T' + ('0' + h).slice(-2) + ':00');
+    }
+    return feitas[dia0 + nd] = r;
+  }
+  function oTempo(id, k0, dia0, nd, hs, ds, mod) {
+    var h = { time: horas(dia0, nd) }, d = { time: [] };
+    var VAR = {
+      temperature_2m: function (p) { return p.ar - 1.4; }, apparent_temperature: function (p) { return p.ar; },
+      wind_speed_10m: function (p) { return p.vento; }, wind_gusts_10m: function (p) { return p.rajada; },
+      cloud_cover: function (p) { return Math.min(100, p.ceu); }, precipitation_probability: function (p) { return Math.min(100, p.prob); },
+      precipitation: function (p, hora) { return (hora >= 9 && hora <= 13) || (hora >= 15 && hora <= 19) ? p.mm / 5 : 0; },
+      wind_direction_10m: function () { return 340; }, weather_code: function (p) { return p.codigo; },
+      uv_index: function (p, hora) { return Math.max(0, 7 - Math.abs(13 - hora)); }
+    };
+    var FIXAS = /direction|code|probability|precipitation|cloud/;
+    var partes = [];
+    for (var k = 0; k < nd; k++) partes.push([parte(id, k0 + k, 'manha'), parte(id, k0 + k, 'tarde')]);
+    mod.forEach(function (m, j) {
+      hs.forEach(function (v) {
+        var f = VAR[v], casas = v === 'precipitation' ? 100 : 10, vezes = (FIXAS.test(v) ? 1 : 1 + (j - 1.5) * .02) * casas;
+        h[v + '_' + m] = h.time.map(function (_, i) {
+          var hora = i %% 24;
+          if (v === 'uv_index' && !/^gfs/.test(m)) return null;      /* a verdadeira também só o tem do GFS */
+          return Math.round(f(partes[(i - hora) / 24][hora < 14 ? 0 : 1], hora) * vezes) / casas;
+        });
+      });
+      ds.forEach(function (v) {
+        d[v + '_' + m] = partes.map(function (p) { return v === 'precipitation_sum' ? d1(p[0].mm + p[1].mm) : Math.max(p[0].codigo, p[1].codigo); });
+      });
+    });
+    partes.forEach(function (_, i) { d.time.push(h.time[i * 24].slice(0, 10)); });
+    return { timezone: 'Europe/Lisbon', utc_offset_seconds: 0, hourly: h, daily: d };
+  }
+  function oMar(id, la, k0, dia0, nd, hs) {
+    var h = { time: horas(dia0, nd) };
+    hs.forEach(function (v) {
+      h[v] = h.time.map(function (_, i) {
+        var k = k0 + Math.floor(i / 24), t = k0 * 24 + i;
+        if (v === 'sea_surface_temperature') return d1(Math.min(21, 15 + (42.2 - la) * .9));
+        if (v === 'wave_height') { var p = parte(id, k, i %% 24 < 14 ? 'manha' : 'tarde'); return d1(p.ondas != null ? p.ondas : .6 + .8 * acaso(id + '|' + k + '|o')); }
+        return Math.round((1.25 + .35 * Math.sin(t / 56)) * Math.cos(2 * Math.PI * (t - la) / 12.4206) * 100) / 100;
+      });
+    });
+    return { timezone: 'Europe/Lisbon', utc_offset_seconds: 0, hourly: h };
+  }
+  function responder(url) {
+    var u = new URL(url), q = u.searchParams, lista = function (n) { return (q.get(n) || '').split(',').filter(Boolean); };
+    var las = lista('latitude'), los = lista('longitude'), nd = +(q.get('forecast_days') || 7), mar = /^marine/.test(u.hostname);
+    /* no Node o relógio é o da máquina, e a bateria pode passar da meia-noite */
+    var a = new Date(), hoje = g.document ? a.getFullYear() + '-' + ('0' + (a.getMonth() + 1)).slice(-2) + '-' + ('0' + a.getDate()).slice(-2) : BASE;
+    var k0 = Math.round((meioDia(hoje) - meioDia(BASE)) / DIA);
+    var r = las.map(function (la, i) {
+      var id = (+la).toFixed(4) + ',' + (+los[i]).toFixed(4);
+      return mar ? oMar(id, +la, k0, hoje, nd, lista('hourly')) : oTempo(id, k0, hoje, nd, lista('hourly'), lista('daily'), lista('models'));
+    });
+    return r.length === 1 ? r[0] : r;
+  }
+  if (!g.document) { g.Ensaio = { responder: responder }; return; }
+
+  /* O controlo dos mapas não sai do app.js: apanha-se à passagem, para se poder
+     perguntar onde está cada praia e tocar-lhe. */
+  var M;
+  Object.defineProperty(g, 'Mapa', { configurable: true, get: function () { return M; }, set: function (v) {
+    var abrir = v.abrir;
+    v.abrir = function (alvo, o) { return abrir.call(v, alvo, o).then(function (m) { g[alvo.id === 'mapa-tela' ? '__mapa' : '__onde'] = m; return m; }); };
+    M = v;
+  } });
+  var rede = g.fetch.bind(g);
+  g.__pedidos = [];                                /* {u, n: quantas praias, t} */
+  g.__rede = { atraso: 25, falhar: false };        /* valores, ou funções do endereço */
+  g.fetch = function (u, o) {
+    var url = String(u && u.url || u);
+    if (url.indexOf('open-meteo.com') < 0) {
+      var r = rede(u, o);
+      if (/\/data\/praias\.json/.test(url)) r.then(function (x) { return x.clone().json(); }).then(function () { setTimeout(function () { g.__lista = true; }, 0); }, function () { });
+      return r;
+    }
+    var R = g.__rede, vale = function (x) { return typeof x === 'function' ? x(url) : x; }, falha = vale(R.falhar) || navigator.onLine === false;
+    g.__pedidos.push({ u: url, n: new URL(url).searchParams.get('latitude').split(',').length, t: Date.now() });
+    return new Promise(function (ok, mal) {
+      setTimeout(function () {
+        if (falha) mal(new TypeError('Failed to fetch'));
+        else ok(new Response(JSON.stringify(responder(url)), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }, vale(R.atraso));
+    });
+  };
+})(typeof window !== 'undefined' ? window : globalThis);"""
+
+try:
+    from zoneinfo import ZoneInfo
+    _LISBOA = ZoneInfo('Europe/Lisbon')
+except Exception:                       # sem a base dos fusos: vale o relógio da máquina
+    _LISBOA = None
+AGORA = datetime.now(_LISBOA)
+HOJE = AGORA.strftime('%Y-%m-%d')
+
+
+def dia(k):
+    """A data de hoje a `k` dias, como o site a escreve."""
+    return (datetime.strptime(HOJE, '%Y-%m-%d') + timedelta(days=k)).strftime('%Y-%m-%d')
+
+
+def ensaio(hora=10):
+    """O script de ensaio, com o relógio da página posto às `hora`h05 de hoje: o que
+    se mede não pode depender da hora a que se corre a bateria."""
+    alvo = AGORA.replace(hour=hora, minute=5, second=0, microsecond=0)
+    return _ENSAIO % {'base': HOJE, 'desvio': round((alvo - AGORA).total_seconds() * 1000)}
+
+
+def node(codigo):
+    """Corre JavaScript no Node, com o modelo, as notas e o tempo de ensaio à mão."""
+    antes = ("require(%s);require(%s);" % (json.dumps(os.path.join(RAIZ, 'assets/js/modelo.js')),
+                                         json.dumps(os.path.join(RAIZ, 'assets/js/notas.js'))))
+    r = subprocess.run(['node', '-e', antes + _ENSAIO % {'base': HOJE, 'desvio': 0} + ';' + codigo],
+                       capture_output=True, text=True, env=dict(os.environ, TZ='Europe/Lisbon'))
+    if r.returncode:
+        raise RuntimeError('o Node falhou: ' + r.stderr.strip()[-600:])
+    return r.stdout
+
+
+_guardadas = {}
+
+
+def notas(como='boas'):
+    """O que o servidor responde em /notas.json.
+
+    'boas': as notas do tempo de ensaio, as mesmas do cartão. 'outras': notas que
+    não são as do cartão, para se ver qual das duas manda. None: não há ficheiro."""
+    if como is None:
+        Pedido.notas = None
+        return None
+    if 'boas' not in _guardadas:
+        _guardadas['boas'] = json.loads(node(r"""
+          var P = JSON.parse(require('fs').readFileSync(%s, 'utf8')), N = globalThis.Notas, dias = %s, n = [], m = [], d = [];
+          var linhas = P.map(function (p) {
+            return N.daPraia(p, Ensaio.responder(N.urlTempo([p], 6)), p.m ? Ensaio.responder(N.urlMar([p], 6)) : null, dias);
+          });
+          dias.forEach(function (_, k) {
+            [n, m, d].forEach(function (s, q) { s.push(N.codificar(linhas.map(function (l) { return l[k][q]; }))); });
+          });
+          process.stdout.write(JSON.stringify({ v: 1, t: 0, k: N.chave(P), dias: dias, n: n, m: m, d: d }));
+        """ % (json.dumps(os.path.join(RAIZ, 'data', 'praias.json')), json.dumps([dia(k) for k in range(6)]))))
+    f = json.loads(json.dumps(_guardadas['boas']))
+    # Feitas às 9h de hoje: o relógio da página anda pelas 10.
+    f['t'] = int(AGORA.replace(hour=9, minute=0, second=0, microsecond=0).timestamp())
+    if como == 'outras':
+        for s in ('n', 'm', 'd'):
+            f[s] = [''.join(' ' if x == ' ' else chr(35 + (ord(x) - 35 + 41) % 101) for x in l) for l in f[s]]
+    Pedido.notas = json.dumps(f).encode()
+    return f
+
+
+def contas(id, forcar=None):
+    """O que o modelo diz desta praia nos seis dias, com o tempo de ensaio (ou o
+    `forcar`): as notas, os vetos, e que linhas de cada parte têm de levar marca.
+
+    Leva marca o fator abaixo de 0,40 do que vale, o que um veto nomeia, e a chuva
+    a partir de 0,5 mm. O veto do dia só desce às partes se nenhuma o carregar."""
+    return json.loads(node(r"""
+      globalThis.__forcar = %s;
+      var N = globalThis.Notas, M = globalThis.Modelo, p = %s;
+      var VETO = { 'chuva quase certa': 'chuva', 'chuva a sério': 'chuva', 'vento demasiado forte': 'vento', 'rajadas perigosas': 'vento', 'frio a mais': 'ar', 'mar muito cavado': 'agua' };
+      var cons = M.consenso(Ensaio.responder(N.urlTempo([p], 6)), N.MODELOS), mar = p.m ? Ensaio.responder(N.urlMar([p], 6)) : null;
+      process.stdout.write(JSON.stringify(%s.map(function (iso) {
+        var a = M.avaliarDia(cons, mar, p, iso), tem = function (v, id) { return v.vetos.some(function (t) { return VETO[t] === id; }); };
+        var molhada = a.partes.some(function (q) { return tem(q.v, 'chuva') || q.d.mm >= .5; });
+        return { n: a.v.nota, vetos: a.v.vetos, perigos: a.v.perigos, partes: a.partes.map(function (q) {
+          return { n: q.v.nota, mm: q.d.mm, marcas: q.v.factores.filter(function (x) {
+            return (x.pontos != null && x.pontos / x.peso < .4) || tem(q.v, x.id) || (x.id === 'chuva' && (q.d.mm >= .5 || (!molhada && tem(a.v, 'chuva') && q.d.mm > 0)));
+          }).map(function (x) { return x.nome; }) }; }) };
+      })));""" % (json.dumps(forcar or {}), json.dumps(PORID[id]), json.dumps([dia(k) for k in range(6)]))))
+
+
+def nota(f, id, k=0, qual='n'):
+    """A nota da praia `id` no dia `k`, lida de um ficheiro de notas."""
+    x = ord(f[qual][k][PORID[id]['i']]) - 35
+    return x if x >= 0 else None
+
+
+def cor(n):
+    return None if n is None else 'verde' if n >= 70 else 'amarelo' if n >= 45 else 'vermelho'
+
+
+def palavra(f, id, k=0):
+    """O que o cartão tem de dizer: a palavra do dia, ou a parte melhor se as cores das duas diferirem."""
+    m, d = nota(f, id, k, 'm'), nota(f, id, k, 'd')
+    if cor(m) != cor(d):
+        return 'Melhor de manhã' if m > d else 'Melhor de tarde'
+    return {'verde': 'Dia de praia', 'amarelo': 'Assim-assim',
+            'vermelho': 'Não vale a pena' if k else 'Hoje não'}[cor(nota(f, id, k))]
+
+
+# --------------------------------------------------------------- o browser
+class Saltar(Exception):
+    """A secção não tem como continuar: o porquê já foi dito."""
+
+
+_abertos, _comWebGL = [], []
+
+
+def novo(larg=1280, alt=900, tema='light', webgl=False, hora=10, real=False, antes='', pagina='/', base=None):
+    """Um Chrome novo, já na página. Com `real`, a rede e o relógio são os verdadeiros.
+
+    Sem `webgl` o mapa é o desenho em SVG, que é leve: só o leva quem mede o mapa."""
+    c = Chrome(porta=porta_livre(), webgl=webgl)
+    _abertos.append(c)
+    c.base, c.real = base or BASE, real
+    c.cmd('Page.enable')
+    c.cmd('Network.enable')
+    c.cmd('Emulation.setTimezoneOverride', timezoneId='Europe/Lisbon')
+    if webgl and not _comWebGL:         # sem ele o mapa não abre, e a culpa é desta máquina
+        if not c.js("!!document.createElement('canvas').getContext('webgl2')"):
+            semMedida('este Chrome não tem WebGL, e o que precisa do mapa a sério fica por medir')
+            raise Saltar()
+        _comWebGL.append(1)
+    tamanho(c, larg, alt)
+    vestir(c, tema)
+    if not real:
+        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=ensaio(hora))
+    if antes:
+        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=antes)
+    if pagina:
+        ir(c, pagina)
+    return c
+
+
+def fechar(c):
+    if c in _abertos:
+        _abertos.remove(c)
+    c.fechar()
+
+
+def tamanho(c, larg, alt):
+    """Abaixo de 1000 px é um telemóvel, com toque; daí para cima, um computador."""
+    c.larg, c.alt, c.movel = larg, alt, larg < 1000
+    c.cmd('Emulation.setDeviceMetricsOverride', width=larg, height=alt, deviceScaleFactor=1, mobile=c.movel)
+    c.cmd('Emulation.setTouchEmulationEnabled', enabled=c.movel, **({'maxTouchPoints': 5} if c.movel else {}))
+
+
+def vestir(c, tema):
+    """O tema do sistema: light ou dark."""
+    c.cmd('Emulation.setEmulatedMedia', features=[{'name': 'prefers-color-scheme', 'value': tema}])
+
+
+def folga():
+    """Quanto se esticam os prazos com a máquina ocupada: um processador à espera
+    de vez não pode passar por um defeito do site."""
+    return max(1.0, min(8.0, os.getloadavg()[0] / (os.cpu_count() or 1)))
+
+
+def esperar(c, expr, prazo=12.0, cada=.05):
+    """Espera pelo que interessa, e nunca um tempo à sorte: devolve o valor, ou None."""
+    fim = time.time() + prazo * folga()
+    while True:
+        try:
+            v = c.js(expr)
+        except RuntimeError as e:
+            if 'SyntaxError' in str(e):
+                raise                   # uma gralha na expressão não é «ainda não»
+            v = None                    # a página está a mudar por baixo
+        if v:
+            return v
+        if time.time() > fim:
+            return None
+        time.sleep(cada)
+
+
+_PRONTA = ("!window.__velha && document.readyState === 'complete' && (window.__lista || (!window.__rede &&"
+           " performance.getEntriesByType('resource').some(function(e){ return /praias\\.json/.test(e.name) && e.responseEnd > 0; })))")
+
+
+def ir(c, caminho='/', pronta=_PRONTA):
+    """Abre a página e espera que ela tenha a lista das praias."""
+    c.js('window.__velha = 1')
+    c.cmd('Page.navigate', url=caminho if '://' in caminho else c.base + caminho)
+    if pronta and not esperar(c, pronta, 30):
+        erro('%s não acabou de abrir em 30 s' % caminho)
+        raise Saltar()
+
+
+def ponto(c, alvo, n=0):
+    """O meio de um elemento no ecrã, com a certeza de que é ele que lá está.
+
+    Rola-se até ele só pelo que uma pessoa consegue rolar: o `scrollIntoView` também
+    mexe no que tem `overflow: hidden`, e dava por bom um botão fora do alcance."""
+    r = c.js(r"""(function(s, n){
+      var e = document.querySelectorAll(s)[n]; if(!e) return {porque: 'não existe'};
+      function onde(){
+        var r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        if(!r.width || !r.height) return {porque: 'não se vê'};
+        var t = document.elementFromPoint(x, y);
+        if(t && (t === e || e.contains(t))) return {x: x, y: y};
+        return {porque: t ? 'está tapado por <' + t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') + ' class="' + (t.getAttribute('class') || '') + '">' : 'está fora do ecrã'};
+      }
+      var o = onde();
+      if(o.porque){
+        var presos = [];
+        for(var p = e.parentElement; p; p = p.parentElement){ var cs = getComputedStyle(p);
+          if(/hidden|clip/.test(cs.overflowX + cs.overflowY)) presos.push([p, p.scrollLeft, p.scrollTop, cs]); }
+        e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+        presos.forEach(function(x){ if(/hidden|clip/.test(x[3].overflowX)) x[0].scrollLeft = x[1]; if(/hidden|clip/.test(x[3].overflowY)) x[0].scrollTop = x[2]; });
+        o = onde(); }
+      return o;})(%s, %d)""" % (json.dumps(alvo), n))
+    if r.get('porque'):
+        erro('não se consegue carregar em %s: %s' % (alvo, r['porque']))
+        raise Saltar()
+    return r['x'], r['y']
+
+
+def clicar(c, alvo, n=0):
+    """Carrega a sério: com o dedo no telemóvel, com o rato no computador.
+
+    Um `.click()` em JavaScript não move o foco nem repara no que está por cima."""
+    x, y = alvo if isinstance(alvo, tuple) else ponto(c, alvo, n)
+    c.js("window.__clique = 0; addEventListener('click', function(){ window.__clique = 1; }, {capture: true, once: true})")
+    if c.movel:
+        c.cmd('Input.dispatchTouchEvent', type='touchStart', touchPoints=[{'x': x, 'y': y}])
+        c.cmd('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    else:
+        c.cmd('Input.dispatchMouseEvent', type='mouseMoved', x=x, y=y)
+        for t in ('mousePressed', 'mouseReleased'):
+            c.cmd('Input.dispatchMouseEvent', type=t, x=x, y=y, button='left', clickCount=1)
+    esperar(c, 'window.__clique !== 0', 2)      # o toque só vira clique um instante depois
+    time.sleep(.05)
+
+
+_TECLAS = {'Enter': 13, 'Tab': 9, 'Escape': 27, 'Backspace': 8, 'End': 35, 'Home': 36,
+           'ArrowLeft': 37, 'ArrowUp': 38, 'ArrowRight': 39, 'ArrowDown': 40}
+
+
+def tecla(c, nome, vezes=1, shift=False):
+    k = dict(key=nome, code=nome, windowsVirtualKeyCode=_TECLAS[nome], modifiers=8 if shift else 0)
+    if nome != 'Escape':        # com o código nativo, o Escape esconde a janela no Chrome do Mac
+        k['nativeVirtualKeyCode'] = _TECLAS[nome]
+    for _ in range(vezes):
+        if nome == 'Enter':             # sem o texto, o Enter não carrega num botão
+            c.cmd('Input.dispatchKeyEvent', type='keyDown', text='\r', **k)
+        else:
+            c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', **k)
+        c.cmd('Input.dispatchKeyEvent', type='keyUp', **k)
+        time.sleep(.03)
+
+
+def escrever(c, texto):
+    """Escreve na procura, no lugar do que lá estiver."""
+    if c.js("document.activeElement.id") != 'procura':
+        clicar(c, '#procura')
+    c.js("document.getElementById('procura').select()")
+    if texto:
+        c.cmd('Input.insertText', text=texto)
+    else:
+        tecla(c, 'Backspace')
+    time.sleep(.05)
+
+
+def foco(c):
+    """Quem tem o foco: o id, senão a classe, senão a etiqueta."""
+    return c.js("(function(a){ return a.id ? '#' + a.id : a.className ? '.' + String(a.className).trim().split(/\\s+/)[0]"
+                " : a.tagName.toLowerCase(); })(document.activeElement)")
+
+
+_CARTAO = r"""(function(id, nome){ var g = {};
+  try { g = JSON.parse(localStorage.getItem('pm:praia') || '{}'); } catch(e) {}
+  return (!id || g.id === id) && !document.getElementById('resultado').hidden
+    && (!nome || document.getElementById('v-praia').textContent === nome)
+    && !!document.querySelector('#v-partes button.bloco__cabeca, #v-partes .partes__sem');})(%s, %s)"""
+
+
+def cartao(c, id=None, prazo=15.0):
+    """Espera pelo cartão DESTA praia já com a previsão dela, e devolve o que ele diz."""
+    if not esperar(c, _CARTAO % (json.dumps(id), json.dumps(id and PORID[id]['n'])), prazo):
+        (semMedida if c.real else erro)('a previsão de %s não chegou ao cartão: %s'
+                                        % (id and PORID[id]['n'] or 'uma praia', ler(c)))
+        raise Saltar()
+    parado(c)
+    return ler(c)
+
+
+def parado(c):
+    """Espera pelo fim das animações (o sol do mostrador, o seletor dos dias)."""
+    esperar(c, "!document.getAnimations().some(function(a){ return a.playState === 'running' && a.effect"
+               " && a.effect.getComputedTiming().iterations !== Infinity; })", 3)
+    esperar(c, "(function(){ var n = (document.querySelector('.dial__nota') || {}).textContent || '', v = window.__visto;"
+               " window.__visto = n; return v === n; })()", 3, .12)
+
+
+def ler(c):
+    """O que a página diz, num dicionário."""
+    return c.js(r"""(function(){
+      var $ = function(s){ return document.querySelector(s); }, S = function(s, d){ return [].slice.call((d || document).querySelectorAll(s)); };
+      var limpo = function(e){ return e ? e.textContent.trim().replace(/\s+/g, ' ') : null; };
+      var t = function(s, d){ var e = (d || document).querySelector(s); return e && !e.closest('[hidden]') ? limpo(e) : null; };
+      var num = function(x){ return x == null || x === '' ? null : +x; }, g = '';
+      try { g = JSON.parse(localStorage.getItem('pm:praia') || '{}').id || ''; } catch(e) {}
+      var r = $('#resultado');
+      return { caminho: location.pathname + location.hash, titulo: document.title, vista: document.body.dataset.vista,
+        aberto: !!r && !r.hidden, praia: t('#v-praia'), dia: t('#v-dia'), nota: num(t('.dial__nota')), palavra: t('.dial__palavra'),
+        cor: document.body.dataset.cor || null, estado: t('#procura-estado') || '', antiga: t('#v-antiga'), aviso: t('#v-aviso'), semMar: t('#v-sem-mar'),
+        partes: S('#v-partes .bloco').map(function(b){ return { id: b.dataset.parte, nota: num(t('.bloco__nota', b)), palavra: t('.bloco__palavra', b),
+          cor: ((b.className.match(/parte--(\w+)/) || [])[1]) || null, passou: b.classList.contains('bloco--passou'),
+          aberto: ($('#cab-' + b.dataset.parte) || document.body).getAttribute('aria-expanded') === 'true' }; }),
+        dias: S('#dias .dia').map(function(d){ return { nome: t('.dia__nome', d), nota: num(t('.dia__nota', d)), lido: d.getAttribute('aria-label'), sel: d.getAttribute('aria-selected') === 'true' }; }),
+        guardada: g };})()""")
+
+
+def sugestoes(c):
+    """As sugestões à vista: {i, c, nome, meta, nota, alias, marcada}."""
+    return c.js(r"""(function(){ var l = document.getElementById('sugestoes'); if(l.hidden) return [];
+      return [].slice.call(l.children).map(function(s){ var t = function(q){ var e = s.querySelector(q); return e ? e.textContent.trim() : null; };
+        return { i: s.dataset.i == null ? null : +s.dataset.i, c: s.dataset.c || null, titulo: s.classList.contains('sugestao--titulo'),
+          nome: (t('.sugestao__nome') || '').slice(0, (t('.sugestao__nome') || '').length - (t('.sugestao__alias') || '').length) || null, alias: t('.sugestao__alias'), meta: t('.sugestao__meta'), nota: t('.sugestao__nota .pas'),
+          marcada: s.getAttribute('aria-selected') === 'true' }; });})()""")
+
+
+def escolher(c, id):
+    """Escolhe a praia como uma pessoa: escreve-lhe o nome e carrega nela."""
+    escrever(c, PORID[id]['n'])
+    alvo = '#sugestoes [data-i="%d"]' % PORID[id]['i']
+    if not esperar(c, 'document.querySelector(%s)' % json.dumps(alvo) + ' && 1', 5):
+        erro('escrever «%s» não mostra essa praia: %s' % (PORID[id]['n'], [s['nome'] for s in sugestoes(c)]))
+        raise Saltar()
+    clicar(c, alvo)
+    return cartao(c, id)
+
+
+def autorizar(c, la, lo):
+    """Dá a localização à página, e põe a pessoa ali."""
+    c.cmd('Browser.grantPermissions', origin=c.base, permissions=['geolocation'])
+    c.cmd('Emulation.setGeolocationOverride', latitude=la, longitude=lo, accuracy=20)
+
 
 # ---------------------------------------------------------------- contraste
-#
-# MEDE-SE O PÍXEL, NÃO O DOM. A versão anterior subia pelos antepassados à
-# procura de `backgroundColor` e parava no <body>. Era cega a três coisas ao
-# mesmo tempo:
-#
-#   · camadas que não são antepassadas — a `.ceu` deste site é
-#     `position: fixed; inset: 0; z-index: -1`, portanto está POR TRÁS de
-#     metade do texto sem nunca ser mãe de nada;
-#   · gradientes e imagens — lia `backgroundColor`, que num `linear-gradient`
-#     vem transparente, e a `.ceu` é um gradiente com um sol dentro;
-#   · qualquer coisa sobreposta.
-#
-# Resultado: dava «FALHAS: 0» por cima de quatro falhas reais, a pior das quais
-# 1,21:1 — o claim por cima do sol, no tema escuro, onde a norma pede 4,5:1.
-#
-# Como funciona agora: marca-se cada elemento com texto PRÓPRIO, pinta-se esse
-# texto de transparente (só o texto — os `fill` das formas SVG ficam, senão
-# media-se um rótulo contra a página em vez de contra a barra que tem por
-# baixo), tira-se UMA captura, e amostra-se o fundo dentro das caixas de linha
-# do texto, que se obtêm por `Range` e são muito mais apertadas do que o
-# rectângulo do elemento. Fica o PIOR contraste de cada elemento: se o texto
-# atravessa um gradiente, o sítio mais fraco é o que decide se se lê.
-
-_MARCAR = r"""(function(){
+# MEDE-SE O PÍXEL, E NÃO O CSS: subir pelos antepassados à procura de um
+# `background-color` é cego a gradientes, a transparências e a tudo o que está
+# por cima. Pinta-se o texto de transparente, tira-se uma fotografia, e lê-se o
+# fundo nos pontos onde a letra estava. Fica o pior de cada elemento.
+_MARCAR = r"""(function(dentro){
   var nos = [];
+  /* Sem transições: uma cor a meio do caminho não é a cor de coisa nenhuma. */
+  if(!document.getElementById('medir-quieto')){ var q = document.createElement('style'); q.id = 'medir-quieto';
+    q.textContent = '*,*::before,*::after{transition:none!important}'; document.head.appendChild(q); }
   document.querySelectorAll('body *').forEach(function(n){
-    var t = [...n.childNodes].filter(function(k){return k.nodeType===3;})
-      .map(function(k){return k.textContent;}).join('').trim();
+    if(dentro && !n.closest(dentro)) return;
+    var t = [...n.childNodes].filter(function(k){return k.nodeType===3;}).map(function(k){return k.textContent;}).join('').trim();
     if(!t) return;
     var cs = getComputedStyle(n);
     if(cs.display==='none'||cs.visibility==='hidden'||+cs.opacity===0) return;
     var r = n.getBoundingClientRect();
     if(!r.width||!r.height) return;
-    /* Texto escondido à vista (.visually-hidden): 1px recortado, lido só por
-       leitores de ecrã. Ninguém o VÊ, logo não tem contraste que medir. */
+    /* Texto só para leitores de ecrã: ninguém o vê. */
     if(r.width<=2&&r.height<=2) return;
-    if(cs.clipPath&&cs.clipPath.indexOf('inset(50%')===0) return;
-    /* As caixas de LINHA do texto próprio, e não o rectângulo do elemento: um
-       <p> alto com uma linha de texto no topo mediria fundo onde não há letra
-       nenhuma, e um <li> com um <span> dentro mediria o span duas vezes. */
-    /* OS PONTOS DE AMOSTRA SAEM DAQUI JÁ VALIDADOS, e a validação é um
-       `elementFromPoint`: só serve o ponto onde o browser diz que este
-       elemento (ou um filho dele) é mesmo o que lá está. Sem isso amostrava-se
-       o que estivesse por baixo de qualquer recorte — e a tira dos dias vive
-       num `overflow-x: auto`, portanto um cartão meio fora do scroller dava a
-       amostra do CÉU e um falso 3,57:1 numa palavra que se lê perfeitamente.
-       O mesmo cobre elementos tapados por outros e partes fora do ecrã. */
+    if(cs.clipPath&&cs.clipPath.indexOf('inset(50%%')===0) return;
+    /* Os pontos saem das LINHAS do texto, e só vale o ponto onde o browser diz
+       que é este elemento que lá está (nem cortado, nem tapado por outro). */
     var pontos = [];
     [...n.childNodes].forEach(function(k){
       if(k.nodeType!==3 || !k.textContent.trim()) return;
       var rg = document.createRange(); rg.selectNodeContents(k);
       [...rg.getClientRects()].forEach(function(b){
         if(b.width<=1 || b.height<=1) return;
-        var nx = Math.max(2, Math.min(5, Math.floor(b.width/12)+2));
-        var ny = Math.max(2, Math.min(3, Math.floor(b.height/6)+1));
+        var nx = Math.max(2, Math.min(5, Math.floor(b.width/12)+2)), ny = Math.max(2, Math.min(3, Math.floor(b.height/6)+1));
         for(var ix=0; ix<nx; ix++) for(var iy=0; iy<ny; iy++){
-          var x = b.left+1 + (b.width-2)*(nx===1?0:ix/(nx-1));
-          var y = b.top+1  + (b.height-2)*(ny===1?0:iy/(ny-1));
+          var x = b.left+1 + (b.width-2)*ix/(nx-1), y = b.top+1 + (b.height-2)*iy/(ny-1);
           if(x<0||y<0||x>=innerWidth||y>=innerHeight) continue;
           var alvo = document.elementFromPoint(x, y);
           if(alvo && (alvo===n || n.contains(alvo))) pontos.push([Math.round(x), Math.round(y)]);
@@ -163,18 +665,10 @@ _MARCAR = r"""(function(){
       });
     });
     if(!pontos.length) return;
-    /* SVG: o que pinta o texto é o `fill`, não o `color`. */
-    var svg = n.ownerSVGElement != null;
-    /* O SELECTOR VAI JUNTO. Sem ele a falha diz «Não vale a pena @13px 3.57» e
-       não se sabe qual dos elementos com esse texto é — há a palavra do bloco,
-       a do dia na tira e a do veredicto. Custou meia hora a perseguir o
-       elemento errado. */
-    var quem = n.tagName.toLowerCase()
-      + (n.id ? '#' + n.id : '')
-      + '.' + String(n.className.baseVal !== undefined ? n.className.baseVal : n.className)
-              .trim().split(/\s+/).filter(Boolean).slice(0,2).join('.');
-    nos.push({ t: t.slice(0,24), quem: quem.replace(/\.$/, ''),
-               cor: (svg && cs.fill && cs.fill !== 'none') ? cs.fill : cs.color,
+    var svg = n.ownerSVGElement != null;       /* no SVG quem pinta o texto é o `fill` */
+    var quem = n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + '.'
+      + String(n.className.baseVal !== undefined ? n.className.baseVal : n.className).trim().split(/\s+/).filter(Boolean).slice(0,2).join('.');
+    nos.push({ t: t.slice(0,24), quem: quem.replace(/\.$/, ''), cor: (svg && cs.fill && cs.fill !== 'none') ? cs.fill : cs.color,
                px: parseFloat(cs.fontSize), peso: +cs.fontWeight, pontos: pontos });
     n.setAttribute('data-medir','1');
   });
@@ -182,12 +676,19 @@ _MARCAR = r"""(function(){
   st.textContent = '[data-medir]{color:transparent!important;fill:transparent!important;'
                  + 'text-shadow:none!important;-webkit-text-stroke-color:transparent!important;}';
   document.head.appendChild(st);
-  return JSON.stringify({ nos: nos, larg: innerWidth, alt: innerHeight });})()"""
+  return { nos: nos, larg: innerWidth, alt: innerHeight };})(%s)"""
 
 _DESMARCAR = r"""(function(){
   var s = document.getElementById('medir-fundo'); if(s) s.remove();
   document.querySelectorAll('[data-medir]').forEach(function(n){ n.removeAttribute('data-medir'); });
   return 1;})()"""
+
+# Onde está tudo, e quanto rolou cada rolo: se isto mudar entre ler os pontos e
+# tirar a fotografia, os pontos apontam para outro sítio.
+_ASSINATURA = r"""(function(){
+  var cx = function(s){ var e = document.querySelector(s); if(!e) return '-'; var b = e.getBoundingClientRect(); return Math.round(b.top) + ',' + Math.round(b.height); };
+  return [document.querySelectorAll('body *').length, Math.round(document.body.getBoundingClientRect().height), scrollY, cx('.dias'), cx('#v-partes'), cx('#melhores')]
+    .concat(['#lado', '.favoritos__lista', '.sugestoes'].map(function(s){ var e = document.querySelector(s); return e ? e.scrollLeft + ',' + e.scrollTop : '-'; })).join('|');})()"""
 
 
 def _lum(c):
@@ -199,3688 +700,2599 @@ def _lum(c):
 
 def _rgba(txt):
     n = [float(x) for x in re.findall(r'[\d.]+', txt or '')]
-    if len(n) < 3: return None
+    if len(n) < 3:
+        return None
     return (n[0], n[1], n[2], n[3] if len(n) > 3 else 1.0)
 
 
-_ASSINATURA = r"""(function(){
-  var d = document;
-  var n = d.querySelectorAll('body *').length;
-  var r = d.body.getBoundingClientRect();
-  var t = d.querySelector('.dias'), v = d.querySelector('#v-partes');
-  function cx(e){ if(!e) return '-'; var b=e.getBoundingClientRect();
-    return Math.round(b.top)+','+Math.round(b.height); }
-  /* O SCROLL DE CADA ROLO ENTRA NA CONTA. Faltava, e o `trazerDiaAVista()`
-     mexe no `scrollLeft` da tira DEPOIS de a página estar montada: as
-     coordenadas eram lidas com a tira numa posição e a fotografia saía com ela
-     noutra, portanto amostrava-se o céu entre cartões. Dava 3,23:1 numa
-     palavra que se lê bem, e só no TELEMÓVEL — que é a única largura onde a
-     tira chega a rolar. A altura da página não mexia, logo o resto da
-     assinatura não via nada. */
-  var rolos = [...d.querySelectorAll('.dias, [style*="overflow"], .sugestoes')]
-    .map(function(e){ return e.scrollLeft+','+e.scrollTop; }).join(';');
-  return n+'|'+Math.round(r.height)+'|'+cx(t)+'|'+cx(v)+'|'+scrollY+'|'+rolos;})()"""
+def razao(a, b):
+    """O contraste entre duas cores, como a WCAG o conta."""
+    a, b = _lum(a), _lum(b)
+    return (max(a, b) + .05) / (min(a, b) + .05)
 
 
-def contraste(c, tentativa=0):
-    """Devolve a lista de textos abaixo do mínimo da WCAG, medidos no píxel.
+def fotografar(c):
+    """(largura, altura, ler(x, y)) do que está no ecrã, e os bytes do PNG."""
+    png = base64.b64decode(c.cmd('Page.captureScreenshot', format='png', optimizeForSpeed=True)['data'])
+    return descodificar_png(png), png
 
-    A PÁGINA TEM DE ESTAR QUIETA entre as medidas e a captura, e não estava:
-    lêem-se os rectângulos, tira-se a fotografia, e amostra-se a fotografia nas
-    coordenadas dos rectângulos. Se o ecrã reflui pelo meio — no runner do
-    GitHub a previsão chegava tarde e a tira aparecia a meio disto — as
-    coordenadas passam a apontar para outro sítio, e o que sai é uma falha
-    inventada: media-se a palavra de um cartão contra o céu que ficou onde ela
-    estava. Aconteceu, e deu 3,23:1 numa palavra que se lê bem.
-    """
+
+def contraste(c, dentro='', tentativa=0):
+    """Os textos no ecrã (ou só os que estão `dentro` de um elemento) abaixo do mínimo
+    da WCAG: 4,5:1, e 3:1 nas letras grandes."""
     antes = c.js(_ASSINATURA)
-    d = json.loads(c.js(_MARCAR))
-    png = base64.b64decode(c.cmd('Page.captureScreenshot', format='png')['data'])
+    d = c.js(_MARCAR % json.dumps(dentro))
+    (larguraPx, _, pixel), png = fotografar(c)
     c.js(_DESMARCAR)
     if c.js(_ASSINATURA) != antes:
         if tentativa < 2:
             time.sleep(1.0)
-            return contraste(c, tentativa + 1)
-        # Três vezes seguidas a mexer: não se mede, e diz-se. Silêncio aqui
-        # seria pior — passaria por «limpo».
+            return contraste(c, dentro, tentativa + 1)
         erro('a página não parou quieta o tempo suficiente para medir o contraste')
         return []
-    larguraPx, alturaPx, ler = descodificar_png(png)
-    escala = larguraPx / float(d['larg']) if d['larg'] else 1.0
+    escala = larguraPx / float(d['larg'])
     maus = []
     for n in d['nos']:
         f = _rgba(n['cor'])
-        if not f: continue
+        if not f:
+            continue
         pior, piorFundo = None, None
         for (x, y) in n['pontos']:
-            fundo = ler(int(x * escala), int(y * escala))
-            if fundo is None: continue
-            frente = [f[i] * f[3] + fundo[i] * (1 - f[3]) for i in range(3)]
-            a, b = _lum(frente), _lum(fundo)
-            r = (max(a, b) + .05) / (min(a, b) + .05)
+            fundo = pixel(int(x * escala), int(y * escala))
+            if fundo is None:
+                continue
+            r = razao([f[i] * f[3] + fundo[i] * (1 - f[3]) for i in range(3)], fundo)
             if pior is None or r < pior:
                 pior, piorFundo = r, fundo
-        if pior is None: continue
+        if pior is None:
+            continue
         grande = n['px'] >= 24 or (n['px'] >= 18.66 and n['peso'] >= 700)
         if pior < (3 if grande else 4.5):
-            maus.append('%s <%s> @%dpx %.2f sobre rgb%s'
-                        % (n['t'], n.get('quem', '?'), round(n['px']), pior,
-                           tuple(int(v) for v in piorFundo)))
-    # A PROVA FICA GUARDADA. Um número numa linha de registo não chega para
-    # decidir se a falha é real ou do medidor — e já perdi três corridas a
-    # adivinhar isso a partir de «3,23:1 sobre rgb(172,184,193)». A fotografia
-    # SEM TEXTO é exactamente o que o medidor viu, e a Action guarda-a.
+            maus.append('%s <%s> @%dpx %.2f sobre rgb%s' % (n['t'], n['quem'], round(n['px']), pior, tuple(piorFundo)))
     if maus:
+        # A fotografia sem texto, que é o que o medidor viu: a Action guarda-a.
         try:
             os.makedirs('/tmp/contraste', exist_ok=True)
             nome = '/tmp/contraste/%d.png' % (len(os.listdir('/tmp/contraste')) + 1)
             with open(nome, 'wb') as f:
                 f.write(png)
             maus[0] += '  [%s]' % nome
-        except Exception:
+        except OSError:
             pass
+    c.medidos = len(d['nos'])
     return maus[:8]
 
-# Quantas partes tem o dia, lido do próprio modelo: um número à mão aqui
-# passaria a mentir no dia em que o modelo mudasse.
-import subprocess as _sp
-M_PARTES = json.loads(_sp.run(['node','-e',
-  "require('%s/assets/js/modelo.js');"
-  "process.stdout.write(JSON.stringify(globalThis.Modelo.PARTES.map(function(p){return p.nome;})))" % RAIZ],
-  capture_output=True, text=True).stdout)
 
-# as horas das janelas, para a faixa da maré — o M_PARTES acima só traz os nomes
-M_HORAS = json.loads(_sp.run(['node','-e',
-  "require('%s/assets/js/modelo.js');"
-  "process.stdout.write(JSON.stringify(globalThis.Modelo.PARTES.map(function(p){"
-  "return [p.ini, p.fim];})))" % RAIZ],
-  capture_output=True, text=True).stdout)
-
-falhas=[]
-# O QUE NÃO SE CONSEGUIU MEDIR, que é coisa diferente do que se mediu e está
-# mal. Um site que não abre é uma falha; uma Open-Meteo que não responde é uma
-# medição que não houve, e chamar-lhe falha é ensinar quem lê a ignorar o
-# vermelho. Medido no runner do GitHub: «excepção: Failed to fetch» numas
-# secções e «HTTP 200, vazios=4» noutras, na mesma corrida.
-naoMedido=[]
-def erro(m): falhas.append(m); print('   ✗ '+m)
-def semMedida(m): naoMedido.append(m); print('   · '+m)
-
-class _Saltar(Exception):
-    """Esta secção não tem o que medir — sai limpa, sem levar as outras."""
-    pass
+def rolar(c, y):
+    """Rola o que rola: a página no telemóvel, o painel no computador."""
+    c.js("(function(e){ e.scrollTo ? e.scrollTo({top: %d, behavior: 'instant'}) : 0; })(%s)"
+         % (y, 'window' if c.movel else "document.getElementById('lado')"))
 
 
-def aPedirPrevisao(estado):
-    """O ecrã está à espera da API, ou desistiu dela?
-
-    É a pergunta que separa «o site não fez nada» de «a Open-Meteo não
-    respondeu», e tem de ser a MESMA em todo o lado. Estava escrita duas vezes
-    e diferente: a guarda do rato aceitava «A ver como está…» e a do Enter, no
-    mesmo Chrome e setenta linhas acima, só aceitava «Não conseguimos». Com a
-    API pendurada — um pedido que nem resolve nem rejeita em 40 s — o ecrã fica
-    no primeiro dos dois: o rato dizia «não medi» e o Enter chumbava o site.
-    Dois veredictos opostos, no mesmo minuto, para a mesma causa.
-    """
-    e = estado or ''
-    return 'A ver como está' in e or 'conseguimos' in e
+def altura_rolavel(c):
+    return c.js("(function(e){ return [e.scrollHeight, e.clientHeight]; })(%s)"
+                % ('document.documentElement' if c.movel else "document.getElementById('lado')"))
 
 
-def _apiViva():
-    """A Open-Meteo ainda responde, ou já se esgotou a quota do dia?
-
-    Existe porque uma bateria que não sabe dizer «não consegui medir» é pior do
-    que uma que falha: com a quota esgotada, meia dúzia de secções que dependem
-    da previsão começam a devolver cartões vazios, e as mensagens que saem
-    falam de blocos em falta e de reservas que não aparecem — tudo defeitos
-    inventados. Perdeu-se uma tarde a persegui-los.
-
-    O tecto são 10 000 pedidos por dia POR IP. Não afecta quem visita o site
-    (cada browser fala com a API a partir do IP de quem lá está); afecta quem
-    corre isto muitas vezes seguidas, e cada corrida completa gasta algumas
-    dezenas."""
-    import urllib.request, urllib.error
-    u = ('https://api.open-meteo.com/v1/forecast?latitude=41.18&longitude=-8.69'
-         '&hourly=temperature_2m&forecast_days=1&models=ecmwf_ifs025')
-    try:
-        with urllib.request.urlopen(u, timeout=12) as r:
-            return r.status == 200, ''
-    except urllib.error.HTTPError as e:
-        corpo = ''
-        try: corpo = e.read().decode('utf-8', 'replace')[:160]
-        except Exception: pass
-        return False, 'HTTP %s %s' % (e.code, corpo)
-    except Exception as e:
-        return False, str(e)
-
-
-_viva, _porque = _apiViva()
-if not _viva:
-    print('\n' + '=' * 54)
-    print('NÃO É POSSÍVEL MEDIR: a Open-Meteo não responde.')
-    print('  ' + _porque)
-    print('')
-    print('  Isto NÃO é um defeito do site: a previsão é pedida pelo browser de')
-    print('  quem visita, com o IP dele. É a quota deste computador que se')
-    print('  esgotou — 10 000 pedidos por dia, e cada corrida completa gasta')
-    print('  algumas dezenas. As secções que dependem da previsão dariam')
-    print('  cartões vazios e mensagens de defeitos que não existem.')
-    print('=' * 54)
-    sys.exit(2)
-
-def escolherPraia(c, i=0, limite=60.0, tentativas=3):
-    """Carrega no atalho e ESPERA PELA TIRA, em vez de dormir um número.
-
-    Os `time.sleep(5.0)` espalhados por este ficheiro eram medidos nesta
-    máquina. Num runner do GitHub não chegaram: a secção 1 mediu «dias: 0,
-    resultado: false» a 1280 px, e o que se seguiu foi uma secção inteira a
-    falhar por uma razão que não existe. Uma bateria que depende da velocidade
-    de quem a corre inventa defeitos nas máquinas lentas e esconde-os nas
-    rápidas.
-
-    Espera-se pelo que interessa — os seis dias no ecrã — e devolve-se o tempo
-    que levou, para se ver quando está a ficar apertado.
-    """
-    # E TENTA-SE MAIS DE UMA VEZ. A rede de um runner até à Open-Meteo falha a
-    # espaços — «Failed to fetch» num Chrome e resposta boa no seguinte, na
-    # mesma máquina e no mesmo minuto —, e uma medição que morre à primeira
-    # contrariedade não mede coisa nenhuma. É o que uma pessoa faria: carregar
-    # outra vez. Recarrega-se a página entre tentativas para limpar o estado.
-    # NÃO SE RECARREGA A PÁGINA ENTRE TENTATIVAS, e isto custou uma corrida:
-    # metade das secções substitui o `window.fetch` para forçar falhas de rede,
-    # e um `location.reload()` pelo meio apaga esse enxerto sem dizer nada. O
-    # que se via a seguir eram acusações ao site — «a praia nova falhou e o
-    # resultado continuou à vista» — quando o que tinha falhado era o teste a
-    # apagar-se a si próprio. Carrega-se outra vez no atalho, e mais nada.
-    for volta in range(tentativas):
-        if volta:
-            time.sleep(1.2)
-        r = _tentarPraia(c, i, limite / tentativas + 4)
-        if r is not None:
-            return r
-    return _semPrevisao(c, limite)
-
-
-def _tentarPraia(c, i, limite):
-    """Carrega no atalho e espera pela praia CERTA.
-
-    Esperar por «seis dias na tira» não chega, e isto passou despercebido até
-    hoje: ao mudar de praia a tira JÁ tem seis dias — os do anterior. A espera
-    voltava logo, e o que se media a seguir era a praia antiga com o nome da
-    nova. Na secção 6h, as duas praias apareciam com a mesma tira e a prova da
-    resposta fora de ordem era saltada com um «sem valor hoje» que não era
-    verdade.
-
-    O sinal certo é o `pm:praia`, que o `escolher()` só escreve quando a
-    previsão chega e o cartão está desenhado — e traz a coordenada, portanto
-    diz QUAL das praias.
-    """
-    quem = c.js("var b=document.querySelectorAll('.atalho')[%d];"
-                "b ? b.click() : 0; b ? b.dataset.id : ''" % i)
-    t0 = time.time()
-    while time.time() - t0 < limite:
-        try:
-            pronto = c.js(
-                "(function(){ try{"
-                "  var p = JSON.parse(localStorage.getItem('pm:praia')||'null');"
-                "  return !!(p && p.id === %s"
-                "         && document.querySelectorAll('.dia').length >= 6);"
-                "}catch(e){return false;} })()" % json.dumps(quem))
-        except Exception:
-            pronto = False
-        if pronto:
-            time.sleep(.35)          # a última pintura
-            return time.time() - t0
-        time.sleep(.25)
-    return None
-
-
-def _semPrevisao(c, limite):
-    n = 0
-    try:
-        n = int(c.js("document.querySelectorAll('.dia').length") or 0)
-    except Exception:
-        pass
-    # E DIZ-SE O QUE O ECRÃ MOSTRAVA, não só que não chegou. «A tira ficou com
-    # 0 dias» manda-nos adivinhar; a mensagem de estado e o que a rede devolveu
-    # dizem se foi a API, se foi o clique, ou se foi a página que nem carregou.
-    try:
-        # O `PRAIAS` vive dentro do IIFE do app.js e NÃO está em `window`: lê-lo
-        # de fora dava sempre 0 e mandava-me atrás da lista de praias quando o
-        # problema era outro. Conta-se pelo que está no ecrã, e pergunta-se à
-        # API a partir da própria página — que é quem tem o problema.
-        d = json.loads(c.js(r"""(async function(){
-          /* O URL EXACTO QUE O SITE PEDE, e não um simplificado: o simples
-             dava 200 enquanto o site dizia «não conseguimos ir buscar a
-             previsão», o que só provava que a rede estava boa. O que falha é
-             este — dez variáveis horárias, quatro modelos, seis dias. */
-          var url = 'https://api.open-meteo.com/v1/forecast'
-            + '?latitude=41.1765&longitude=-8.6936'
-            + '&hourly=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,'
-            + 'wind_direction_10m,cloud_cover,precipitation,precipitation_probability,uv_index,weather_code'
-            + '&daily=weather_code,precipitation_sum&timezone=auto&forecast_days=6'
-            + '&models=ecmwf_ifs025,icon_seamless,gfs_seamless,ukmo_seamless';
-          var api = 'não tentado';
-          try {
-            var r = await fetch(url);
-            var t = await r.text();
-            var j = null; try { j = JSON.parse(t); } catch (e) {}
-            api = 'HTTP ' + r.status
-              + (j && j.hourly
-                 ? ' | horas=' + (j.hourly.time || []).length
-                   + ' campos=' + Object.keys(j.hourly).length
-                   + ' fuso=' + j.timezone
-                   + ' vazios=' + Object.keys(j.hourly).filter(function(k){
-                       return k !== 'time' && (j.hourly[k]||[]).every(function(v){return v==null;});
-                     }).length
-                 : ' | ' + t.slice(0, 200));
-          } catch (e) { api = 'excepção: ' + (e && e.message || e); }
-          var lista = 'não tentado';
-          try { var q = await fetch('/data/praias.json');
-                lista = 'HTTP ' + q.status + ', ' + (await q.text()).length + ' bytes'; }
-          catch (e) { lista = 'excepção: ' + (e && e.message || e); }
-          return JSON.stringify({
-            estado: (document.getElementById('procura-estado')||{}).textContent || '',
-            atalhos: document.querySelectorAll('.atalho').length,
-            resultado: !(document.getElementById('resultado')||{}).hidden,
-            api: api, praiasJson: lista});})()"""))
-    except Exception as e:
-        d = {'erro ao ler o ecrã': str(e)}
-
-    # O ERRO VERDADEIRO DO CHROME, e não «Failed to fetch».
-    # =============================================================
-    # A norma obriga o `fetch` de uma página a mentir por omissão: qualquer
-    # falha vira «TypeError: Failed to fetch», porque distinguir DNS de ligação
-    # de certificado daria a qualquer sítio um scanner da rede de quem o
-    # visita. Para depurar, é uma mensagem que não diz nada — e eu passei três
-    # corridas a adivinhar entre IPv6, DNS e quota com ela na mão.
-    #
-    # O `net::ERR_*` vem do evento `Network.loadingFailed`, que o cdp.py agora
-    # guarda. Cada um manda para um sítio diferente:
-    #   ERR_NAME_NOT_RESOLVED     -> DNS
-    #   ERR_CONNECTION_TIMED_OUT  -> rota (tipicamente IPv6 sem saída)
-    #   ERR_QUIC_PROTOCOL_ERROR   -> HTTP/3 sobre UDP bloqueado
-    #   ERR_FAILED + corsError    -> a resposta veio, sem cabeçalhos CORS (429)
-    try:
-        vistas, unicas = set(), []
-        for f in getattr(c, 'falhas_de_rede', []):
-            k = (f.get('erro'), f.get('cors'))
-            if k in vistas:
-                continue
-            vistas.add(k)
-            unicas.append(f.get('erro') + (' / cors=' + f['cors'] if f.get('cors') else ''))
-        if unicas:
-            d['chrome'] = unicas[-6:]
-    except Exception:
-        pass
-
-    # E A MESMA PERGUNTA FEITA PELO PYTHON, da mesma máquina e no mesmo minuto.
-    # É esta comparação que separa «a rede não dá» de «o Chrome não dá»: no
-    # runner de 7/9 o Node trouxe a previsão inteira 75 s depois de o Chrome
-    # dizer «Failed to fetch». Uma quota apanha os dois; um problema de
-    # resolvedor, de rota ou de QUIC apanha só um.
-    try:
-        import urllib.request
-        u = ('https://api.open-meteo.com/v1/forecast?latitude=41.1765&longitude=-8.6936'
-             '&hourly=temperature_2m&forecast_days=1&models=ecmwf_ifs025')
-        with urllib.request.urlopen(u, timeout=20) as r:
-            corpo = r.read(400).decode('utf8', 'replace')
-        d['pelo python'] = 'HTTP %d, %d bytes' % (r.status, len(corpo))
-    except Exception as e:
-        d['pelo python'] = 'falhou: %s' % e
-
-    # A CULPA É DA API OU DO SITE? Pergunta-se, e a resposta decide se isto
-    # conta como falha ou como «não medido».
-    api = str(d.get('api', ''))
-    culpaDaApi = ('excepção' in api or 'HTTP 200' not in api
-                  or 'vazios=0' not in api)
-    msg = ('a previsão não chegou em %.0fs (a tira ficou com %d dias): %s'
-           % (limite, n, json.dumps(d, ensure_ascii=False)))
-    if not culpaDaApi:
-        erro(msg)
-        return None
-    # A API FALHOU: PÁRA-SE AQUI, limpo. Continuar sem previsão põe uma dúzia
-    # de secções a ler elementos que não existem, e o que sai são erros com
-    # nomes de defeitos que não há — «a tira partiu-se em 0 linhas», «só 0 dos
-    # 6 dias têm palavra». Cada um desses manda alguém investigar o nada.
-    # O resumo sai à mesma (vive num atexit) e o código é 2: não medido.
-    semMedida('não foi possível medir — ' + msg)
-    semMedida('a corrida parou aqui: sem previsão, as secções seguintes leriam '
-              'um ecrã vazio e chamar-lhe-iam defeitos')
-    sys.exit(2)
-
-
-def novo(w,h,mob):
-    c=Chrome(porta=livre())
-    c.cmd('Emulation.setDeviceMetricsOverride',width=w,height=h,deviceScaleFactor=1,mobile=mob)
-    if mob:
-        c.cmd('Emulation.setTouchEmulationEnabled', enabled=True, maxTouchPoints=5)
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.6)
-    return c
-
-print('\n== 1. arranque, procura e escolha ==')
-for w,h,mob,rot in [(375,812,True,'telemóvel 375'),(1280,900,False,'computador 1280')]:
-    c=novo(w,h,mob)
-    try:
-        escolherPraia(c)
-        d=json.loads(c.js("""JSON.stringify({
-          resultado:!document.getElementById('resultado').hidden,
-          /* a palavra do veredicto vive dentro da caixa das partes (junto) ou
-             na frase da divisão (partido) — o selo saiu */
-          palavra:(document.querySelector('.partes__palavra')||{}).textContent
-                  || document.getElementById('v-resposta').textContent,
-          dias:document.querySelectorAll('.dia').length,
-          transbordo:document.documentElement.scrollWidth+'/'+innerWidth})"""))
-        ok = d['resultado'] and d['dias']==6 and d['transbordo'].split('/')[0]==d['transbordo'].split('/')[1]
-        print('  %-16s %s %s' % (rot, '✓' if ok else '✗', json.dumps(d, ensure_ascii=False)))
-        if not ok: erro('%s: %s'%(rot,d))
-        # Contraste com os painéis fechados e com um aberto. Esta segunda
-        # medição abria o antigo <details id="detalhe">, que já não existe: a
-        # chamada passou a falhar em silêncio e o teste media duas vezes a
-        # mesma coisa. Agora abre um bloco, que é onde os números vivem.
-        con=contraste(c)
-        c.js("var b=document.querySelector('button.bloco__cabeca'); if(b) b.click()")
-        time.sleep(.6)
-        con2=contraste(c)
-        print('  %-16s contraste fechado=%d aberto=%d' % ('', len(con), len(con2)))
-        if con: erro('%s contraste: %s'%(rot,con))
-        if con2: erro('%s contraste (com um bloco aberto): %s'%(rot,con2))
-    finally: c.fechar()
-
-print('\n== 1b. o endereço de cada praia ==')
-# Desde 28 nov 2026 cada praia é uma página: praiometro.pt/praia-do-furadouro/.
-# O que tem de ser verdade, e que nenhuma outra secção vê:
-#   · abrir o endereço abre ESSA praia, e não a última que se viu;
-#   · os endereços antigos (/#Praia%20do%20Furadouro, com @coordenada quando o
-#     nome se repete) passam para o novo logo ao abrir, antes da previsão;
-#   · escolher uma praia escreve o endereço novo, e o título do separador é o
-#     <title> da página gerada para ela;
-#   · um fragmento estragado (#100%) não deita a lista de praias abaixo.
-# A praia lê-se pelo `#procura` — o escolher() escreve lá o nome logo ao
-# começar, antes de ir à rede — e, quando o nome não chega (as duas «Praia do
-# Barril»), pelo `pm:praia`, que só se escreve com a previsão no ecrã.
-import html as _html, urllib.parse as _up
-
-def _esperar(c, expr, limite=12.0):
-    t0 = time.time()
-    while time.time() - t0 < limite:
-        try:
-            v = c.js(expr)
-            if v: return v
-        except Exception:
-            pass
-        time.sleep(.25)
-    return None
-
-def _titulo_gerado(slug):
-    """O <title> da página gerada, lido do _site/: é contra ELE que o título do
-    separador se mede, e não contra uma terceira cópia da regra."""
-    f = os.path.join(RAIZ, '_site', slug, 'index.html')
-    if not os.path.exists(f):
-        return None
-    m = re.search(r'<title>([^<]*)</title>', open(f, encoding='utf8').read())
-    return _html.unescape(m.group(1)) if m else None
-
-_LER = ("JSON.stringify({caminho: location.pathname, hash: location.hash, titulo: document.title,"
-        " caixa: (document.getElementById('procura')||{}).value || '',"
-        " estado: (document.getElementById('procura-estado')||{}).textContent || '',"
-        " guardada: (function(){try{return JSON.parse(localStorage.getItem('pm:praia')||'{}').id||'';}"
-        "catch(e){return '';}})()})")
-_FURADOURO = '40.8752,-8.6768'
-if not os.path.isdir(os.path.join(RAIZ, '_site')):
-    erro('falta o _site/ — correr `node _build/gerar.js` antes da bateria')
-c = novo(1280, 900, False)
-try:
-    slugF = ID_SLUG[_FURADOURO]
-    # 1. Abre ESSA praia, e não a última vista: vê-se primeiro outra.
-    antes = len(falhas)
-    escolherPraia(c, 0)
-    c.abrir('http://127.0.0.1:%d/%s/' % (PORTA, slugF), espera=1.5)
-    _esperar(c, "document.getElementById('procura').value === 'Praia do Furadouro'")
-    d = json.loads(c.js(_LER))
-    if d['caixa'] != 'Praia do Furadouro' or d['caminho'] != '/%s/' % slugF or d['hash']:
-        erro('/%s/ não abriu a Praia do Furadouro: %s' % (slugF, d))
-    else:
-        print('  endereço novo   ✓ /%s/ abre a Praia do Furadouro, e não a última vista' % slugF)
-    # 2. Com a previsão no ecrã, o título do separador é o da página gerada.
-    if _esperar(c, "(JSON.parse(localStorage.getItem('pm:praia')||'{}').id||'') === %s"
-                % json.dumps(_FURADOURO), 40.0):
-        d = json.loads(c.js(_LER))
-        esperado = _titulo_gerado(slugF)
-        if d['titulo'] != esperado:
-            erro('o título do separador é %r, e o da página gerada é %r' % (d['titulo'], esperado))
-        else:
-            print('  título          ✓ %r, igual ao da página gerada' % d['titulo'])
-    else:
-        semMedida('a previsão do Furadouro não chegou: título do separador por medir')
-
-    # 3. O endereço antigo passa para o novo SEM esperar pela previsão. Corta-se
-    #    a Open-Meteo e limpa-se a cache e a reserva: assim a previsão falha, e a
-    #    única coisa que pode mudar o endereço é a conversão do arranque — com a
-    #    previsão a chegar, o escolher() escrevia-o e o teste passava sem ela.
-    c.js("Object.keys(sessionStorage).forEach(function(k){if(k.indexOf('pm:')===0)sessionStorage.removeItem(k);});"
-         "Object.keys(localStorage).forEach(function(k){if(k.indexOf('pm:g:')===0)localStorage.removeItem(k);});")
-    c.cmd('Network.enable')
-    c.cmd('Network.setBlockedURLs', urls=['*open-meteo.com*'])
-    try:
-        c.abrir('http://127.0.0.1:%d/#Praia%%20do%%20Furadouro' % PORTA, espera=0.8)
-        _esperar(c, "(document.getElementById('procura-estado')||{}).textContent"
-                    ".indexOf('previsão') >= 0", 10.0)
-        d = json.loads(c.js(_LER))
-    finally:
-        c.cmd('Network.setBlockedURLs', urls=[])
-    if d['caminho'] != '/%s/' % slugF or d['hash'] or d['caixa'] != 'Praia do Furadouro':
-        erro('o endereço antigo /#Praia%%20do%%20Furadouro não passou para /%s/: %s' % (slugF, d))
-    elif 'previsão' not in d['estado']:
-        erro('com a Open-Meteo cortada a previsão devia ter falhado, e o ecrã diz %r — '
-             'o teste não provou nada' % d['estado'])
-    else:
-        print('  endereço antigo ✓ /#Praia%%20do%%20Furadouro passa para /%s/, mesmo sem previsão' % slugF)
-
-    # 4. Nome repetido, com a coordenada: a ÚLTIMA do ficheiro, para o nome
-    #    sozinho (que cai na primeira) não poder acertar por acaso.
-    _rep = {}
-    for p in json.load(open(os.path.join(RAIZ, 'data', 'praias.json'), encoding='utf8')):
-        _rep.setdefault(p['n'], []).append('%.4f,%.4f' % (p['la'], p['lo']))
-    _nome, _ids = 'Praia dos Pescadores', _rep.get('Praia dos Pescadores', [])
-    if len(_ids) < 2:
-        erro('o teste precisa de uma «Praia dos Pescadores» repetida, e há %d' % len(_ids))
-    else:
-        alvo = _ids[-1]
-        c.abrir('http://127.0.0.1:%d/#%s@%s' % (PORTA, _up.quote(_nome, safe="-_.!~*'()"), alvo), espera=0.8)
-        _esperar(c, "location.pathname === %s" % json.dumps('/%s/' % ID_SLUG[alvo]))
-        d = json.loads(c.js(_LER))
-        if d['caminho'] != '/%s/' % ID_SLUG[alvo]:
-            erro('/#%s@%s devia ir para /%s/ e foi para %s' % (_nome, alvo, ID_SLUG[alvo], d['caminho']))
-        else:
-            print('  nome repetido   ✓ a coordenada leva à /%s/, e não à primeira do ficheiro'
-                  % ID_SLUG[alvo])
-
-    # 5. As duas do mesmo nome no mesmo concelho: o lado leva à certa.
-    _leste = '37.0852,-7.6633'
-    c.abrir('http://127.0.0.1:%d/%s/' % (PORTA, ID_SLUG[_leste]), espera=1.0)
-    if _esperar(c, "(JSON.parse(localStorage.getItem('pm:praia')||'{}').id||'') === %s"
-                % json.dumps(_leste), 40.0):
-        print('  mesmo concelho  ✓ /%s/ abre a de %s' % (ID_SLUG[_leste], _leste))
-    else:
-        d = json.loads(c.js(_LER))
-        if d['caixa'] != 'Praia do Barril':
-            erro('/%s/ não abriu a Praia do Barril: %s' % (ID_SLUG[_leste], d))
-        else:
-            semMedida('a previsão da Praia do Barril não chegou: qual das duas abriu, por medir')
-
-    # 6. Um `%` solto no fragmento rebentava o decodeURIComponent dentro do
-    #    carregamento da lista, e a página dizia que não tinha praias.
-    c.abrir('http://127.0.0.1:%d/#100%%' % PORTA, espera=2.5)
-    d = json.loads(c.js(_LER))
-    if 'lista de praias' in d['estado']:
-        erro('o fragmento #100%% deitou a lista abaixo: %r' % d['estado'])
-    else:
-        print('  fragmento mau   ✓ #100% não deita a lista abaixo')
-
-    # 7. Escolher uma praia escreve o endereço novo e o título da página dela.
-    c.abrir('http://127.0.0.1:%d/' % PORTA, espera=1.5)
-    if escolherPraia(c, 1) is not None:
-        quem = c.js("document.querySelectorAll('.atalho')[1].dataset.id")
-        d = json.loads(c.js(_LER))
-        esp = '/%s/' % ID_SLUG.get(quem, '?')
-        if d['caminho'] != esp or d['hash']:
-            erro('escolher %s deixou o endereço em %s%s, e devia ser %s' % (quem, d['caminho'], d['hash'], esp))
-        elif d['titulo'] != _titulo_gerado(ID_SLUG.get(quem, '?')):
-            erro('escolher %s deixou o título %r, e a página gerada diz %r'
-                 % (quem, d['titulo'], _titulo_gerado(ID_SLUG.get(quem, '?'))))
-        else:
-            print('  escolher        ✓ o atalho escreve %s e o título dela' % esp)
-
-    # 8. OS ENDEREÇOS ANTIGOS (desde 30 nov 2026): o de uma praia que mudou de
-    #    nome, ou que se juntou a outra, leva à de hoje — com e sem a barra do
-    #    fim — e abre ESSA praia. O servidor responde-lhes com o _site/_redirects
-    #    (o mesmo ficheiro que a Cloudflare lê); escolhem-se do cadeado, o
-    #    primeiro e o último por ordem, para não depender de uma praia em concreto.
-    _antigos = sorted((a, v['slug'], v['n']) for v in _cadeado.values() for a in v.get('antigos', []))
-    if not _antigos:
-        print('  endereço antigo — o cadeado não tem nenhum: nada a medir')
-    _provas = [(_antigos[0], '/'), (_antigos[-1], '')] if _antigos else []
-    for (_a, _s, _n), _barra in _provas:
-        c.abrir('http://127.0.0.1:%d/%s%s' % (PORTA, _a, _barra), espera=1.0)
-        _esperar(c, "location.pathname === %s && (document.getElementById('procura')||{}).value === %s"
-                 % (json.dumps('/%s/' % _s), json.dumps(_n)))
-        d = json.loads(c.js(_LER))
-        if d['caminho'] != '/%s/' % _s or d['caixa'] != _n:
-            erro('/%s%s devia levar a /%s/ («%s») e ficou em %s («%s»)'
-                 % (_a, _barra, _s, _n, d['caminho'], d['caixa']))
-        else:
-            print('  endereço antigo ✓ /%s%s leva a /%s/ e abre «%s»' % (_a, _barra, _s, _n))
-finally:
-    c.fechar()
-
-print('\n== 2. teclado na procura ==')
-c=novo(1280,900,False)
-try:
-    c.js("var i=document.getElementById('procura'); i.focus(); i.value='nazare'; i.dispatchEvent(new Event('input',{bubbles:true}))")
-    time.sleep(.7)
-    n=int(c.js("document.querySelectorAll('.sugestao[data-i]').length"))
-    print('  sugestões para «nazare»:', n)
-    if n<1: erro('procura sem acentos não encontrou a Nazaré')
-    for _ in range(2):
-        c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', key='ArrowDown', code='ArrowDown', windowsVirtualKeyCode=40, nativeVirtualKeyCode=40)
-        c.cmd('Input.dispatchKeyEvent', type='keyUp', key='ArrowDown', code='ArrowDown', windowsVirtualKeyCode=40, nativeVirtualKeyCode=40)
-        time.sleep(.2)
-    # A ASSERÇÃO QUE FALTAVA. Este contador era IMPRESSO e nunca verificado, e é
-    # a única verificação de teclado do projecto: provado por mutação, tirando
-    # os dois `setAttribute` do ramo das setas a bateria escrevia «marcado com
-    # as setas: 0» e terminava com FALHAS: 0. A asserção do Enter logo abaixo
-    # não tapa o buraco, porque o app.js tem um ramo de recurso que escolhe a
-    # primeira sugestão haja ou não navegação por setas.
-    m = json.loads(c.js(r"""JSON.stringify((function(){
-      var sel = document.querySelectorAll('.sugestao[aria-selected="true"]');
-      var ad = document.getElementById('procura').getAttribute('aria-activedescendant');
-      if (sel.length !== 1) return {n: sel.length, ad: ad};
-      var m = sel[0], cs = getComputedStyle(m);
-      var irmao = m.nextElementSibling || m.previousElementSibling;
-      return { n: 1, ad: ad, id: m.id,
-               /* A marca TEM de se ver, e o fundo sozinho não chega: valia
-                  1,058:1 contra o da lista. WCAG 1.4.11 pede 3:1 para um
-                  indicador que não é texto, e num combobox não há anel de foco
-                  do browser a safar isto — o foco fica na caixa. */
-               contorno: cs.outlineStyle === 'none' ? null : cs.outlineColor,
-               largura: parseFloat(cs.outlineWidth) || 0,
-               fundo: cs.backgroundColor,
-               fundoIrmao: irmao ? getComputedStyle(irmao).backgroundColor : null,
-               visivel: (function(){ var r=m.getBoundingClientRect(),
-                 p=m.parentNode.getBoundingClientRect();
-                 return r.top >= p.top-1 && r.bottom <= p.bottom+1; })() };})())"""))
-    print('  marcado com as setas:', json.dumps(m, ensure_ascii=False))
-    if m['n'] != 1:
-        erro('as setas marcaram %d sugestões, e tinha de ser exactamente 1' % m['n'])
-    elif not m['ad'] or m['ad'] != m['id']:
-        erro('o aria-activedescendant (%r) não aponta para a marcada (%r)' % (m['ad'], m['id']))
-    else:
-        if not m['visivel']:
-            erro('a sugestão marcada com as setas ficou fora do painel')
-        f = _rgba(m['contorno']) if m['contorno'] else None
-        g = _rgba(m['fundoIrmao'] or m['fundo'])
-        r = None
-        if f and g and m['largura'] >= 1:
-            la, lb = _lum(f[:3]), _lum(g[:3])
-            r = (max(la, lb) + .05) / (min(la, lb) + .05)
-        if r is None:
-            erro('a sugestão marcada não tem contorno nenhum: só o fundo, que é '
-                 'invisível (%s contra %s)' % (m['fundo'], m['fundoIrmao']))
-        elif r < 3:
-            erro('o contorno da sugestão marcada vale %.2f:1, e a WCAG 1.4.11 pede 3' % r)
-        else:
-            print('  contorno da marcada             ✓ %.2f:1, %.0fpx' % (r, m['largura']))
-    # ESPERA-SE PELO NOME, não por cinco segundos. Num runner a previsão
-    # demora, e o que saía era «Enter não escolheu praia nenhuma» — uma
-    # acusação a uma tecla que tinha feito o seu trabalho.
-    c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', key='Enter', code='Enter', windowsVirtualKeyCode=13, nativeVirtualKeyCode=13)
-    c.cmd('Input.dispatchKeyEvent', type='keyUp', key='Enter', code='Enter', windowsVirtualKeyCode=13, nativeVirtualKeyCode=13)
-    esc, t0 = '', time.time()
-    while time.time() - t0 < 40:
-        esc = c.js("document.getElementById('v-praia').textContent") or ''
-        if esc: break
-        time.sleep(.3)
-    print('  Enter escolheu:', esc or '(nada em 40s)')
-    if not esc:
-        estado = c.js("(document.getElementById('procura-estado')||{}).textContent") or ''
-        (semMedida if aPedirPrevisao(estado) else erro)(
-            'Enter não escolheu praia nenhuma (o ecrã diz %r)' % estado)
-
-    # sem resultados: a mensagem tem de ir para a região live, e o aria-expanded
-    # não pode dizer «expandido» sobre uma lista sem opções nenhumas
-    c.js("""var i=document.getElementById('procura'); i.focus();
-            i.value='zzzznaoexiste'; i.dispatchEvent(new Event('input',{bubbles:true}))""")
-    time.sleep(.6)
-    d=json.loads(c.js("""JSON.stringify({
-      estado:document.getElementById('procura-estado').textContent,
-      expandido:document.getElementById('procura').getAttribute('aria-expanded'),
-      listaEscondida:document.getElementById('sugestoes').hidden,
-      ad:document.getElementById('procura').getAttribute('aria-activedescendant')})"""))
-    ok = 'ncontr' in d['estado'] and d['expandido']=='false' and d['listaEscondida'] and not d['ad']
-    print('  sem resultados               %s  %s' % ('✓' if ok else '✗', json.dumps(d, ensure_ascii=False)))
-    if not ok: erro('procura sem resultados: %s'%d)
-
-    # E CARREGAR COM O RATO ESCOLHE A PRAIA. Isto passou pela bateria toda
-    # sem ninguém dar por ele: a secção do teclado escolhe com ENTER, e o
-    # caminho do rato não era exercido em lado nenhum. O defeito era este —
-    # uma `<li role="option">` não é focável, portanto ao carregar nela o foco
-    # sai da caixa para lado nenhum, o `focusout` que fecha a lista com Tab
-    # fechava-a ENTRE o carregar e o soltar do rato, e o `click` chegava a
-    # seguir e já não encontrava sugestão nenhuma. Carregar não fazia nada, e
-    # sem erro. Reportado por quem usa o site.
-    #
-    # Tem de ser um clique de RATO A SÉRIO (Input.dispatchMouseEvent), e não um
-    # `.click()` em JavaScript: o `.click()` não dispara `mousedown`, portanto
-    # não move o foco, portanto não reproduz nada.
-    antes = len(falhas)
-    # A PRAIA QUE JÁ LÁ ESTAVA. Este Chrome vem de secções anteriores e o
-    # cartão traz uma praia de antes; sem guardar o valor, um clique que não
-    # faz NADA lê-se como «abriu a praia errada» — que manda procurar um
-    # defeito que não existe. O que se verifica é que MUDA.
-    praiaAntes = c.js("(document.getElementById('v-praia')||{}).textContent") or ''
-    c.js("var i=document.getElementById('procura'); i.focus(); i.value='carcavelos';"
-         "i.dispatchEvent(new Event('input',{bubbles:true}))")
-    time.sleep(.9)
-    onde = json.loads(c.js(r"""JSON.stringify((function(){
-      var s = document.querySelector('.sugestao[data-i]'); if (!s) return null;
-      var r = s.getBoundingClientRect();
-      return { x: Math.round(r.left + r.width/2), y: Math.round(r.top + r.height/2),
-               nome: s.textContent.replace(/\s+/g,' ').trim().slice(0,30) };})())"""))
-    if not onde:
-        erro('a procura por «carcavelos» não abriu sugestão nenhuma')
-    else:
-        for tipo in ('mousePressed', 'mouseReleased'):
-            c.cmd('Input.dispatchMouseEvent', type=tipo, x=onde['x'], y=onde['y'],
-                  button='left', clickCount=1)
-            time.sleep(.15)
-        _t0 = time.time()
-        praia = praiaAntes
-        while time.time() - _t0 < 40:
-            praia = c.js("(document.getElementById('v-praia')||{}).textContent") or ''
-            if 'arcavelos' in praia: break
-            time.sleep(.3)
-        if praia == praiaAntes:
-            estado = c.js("(document.getElementById('procura-estado')||{}).textContent") or ''
-            abertas = int(c.js("document.querySelectorAll('.sugestao[data-i]').length") or 0)
-            # O QUE DISTINGUE «O CLIQUE NÃO FEZ NADA» DE «A API NÃO RESPONDEU».
-            # O defeito verdadeiro — o que uma amiga do Renato apanhou — é o
-            # clique não produzir efeito NENHUM: a lista fica como estava e o
-            # ecrã não diz nada, porque nunca chegou a ser pedida previsão.
-            # Se o ecrã está a dizer «A ver como está…» ou «Não conseguimos ir
-            # buscar a previsão», então o clique FEZ o seu trabalho — escolheu
-            # a praia e mandou pedir — e o que falta é a resposta da
-            # Open-Meteo. Chumbar aí é acusar o site da quota de terceiros, que
-            # é a doença que este ficheiro passou cinco noites a ter.
-            #
-            # Chumbou assim a 28 ago e a 7 set de 2026, as duas vezes com o
-            # ecrã em «A ver como está…» e ZERO sugestões abertas — isto é,
-            # com a prova de que o clique tinha funcionado escrita na própria
-            # mensagem de falha.
-            aPedir = aPedirPrevisao(estado)
-            (semMedida if aPedir else erro)(
-                ('a previsão não chegou a tempo depois do clique do rato — o clique '
-                 'funcionou (a lista fechou, o ecrã diz %r), o que faltou foi a resposta'
-                 if aPedir else
-                 'carregar com o RATO numa sugestão não fez nada: o cartão continua em %r '
-                 '(sugestão: %r, sugestões abertas depois do clique: %d, o ecrã diz %r)')
-                % ((estado,) if aPedir else (praiaAntes, onde['nome'], abertas, estado)))
-        elif 'arcavelos' not in praia:
-            erro('o rato abriu %r e a sugestão dizia %r' % (praia, onde['nome']))
-        elif len(falhas) == antes:
-            print('  clique do rato                  ✓ abriu %r' % praia)
-
-    # A GAVETA FECHA QUANDO O FOCO SAI. Sair da caixa com Tab deixava a lista
-    # aberta — um painel opaco com z-index 30 por cima do que vem a seguir, com
-    # o foco a andar por baixo dele, e o combobox a anunciar aria-expanded=true
-    # sem foco lá dentro. WCAG 2.4.11. Vai-se saindo com Tab até o foco deixar
-    # a `.procura`: o alfinete está DENTRO dela, e enquanto lá se está a lista
-    # continua a fazer sentido.
-    antes = len(falhas)
-    c.js("var i=document.getElementById('procura'); i.focus(); i.value='praia';"
-         "i.dispatchEvent(new Event('input',{bubbles:true}))")
-    time.sleep(.7)
-    if not int(c.js("document.querySelectorAll('.sugestao[data-i]').length")):
-        erro('a lista nem sequer abriu para «praia»')
-    passos = []
-    for _ in range(4):
-        c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', key='Tab', code='Tab',
-              windowsVirtualKeyCode=9, nativeVirtualKeyCode=9)
-        c.cmd('Input.dispatchKeyEvent', type='keyUp', key='Tab', code='Tab',
-              windowsVirtualKeyCode=9, nativeVirtualKeyCode=9)
-        time.sleep(.3)
-        passos.append(json.loads(c.js(r"""JSON.stringify({
-          dentro: !!(document.activeElement.closest && document.activeElement.closest('.procura')),
-          onde: document.activeElement.id || document.activeElement.className || document.activeElement.tagName,
-          abertas: document.querySelectorAll('.sugestao[data-i]').length,
-          expandido: document.getElementById('procura').getAttribute('aria-expanded'),
-          tapado: (function(){ var a=document.activeElement, r=a.getBoundingClientRect();
-            if(!r.width||!r.height) return 0;
-            var pts=[[r.left+3,r.top+3],[r.right-3,r.top+3],[r.left+r.width/2,r.top+r.height/2]];
-            return pts.filter(function(p){ var e=document.elementFromPoint(p[0],p[1]);
-              return e && e!==a && !a.contains(e) && !e.contains(a); }).length; })()})""")))
-    fora = [x for x in passos if not x['dentro']]
-    if not fora:
-        erro('quatro Tabs e o foco nunca saiu da procura: %s' % passos)
-    else:
-        mau = [x for x in fora if x['abertas'] or x['expandido'] == 'true' or x['tapado']]
-        if mau:
-            erro('a lista não fechou ao sair com Tab: %s' % mau[0])
-    if len(falhas) == antes:
-        print('  gaveta fecha com Tab            ✓ o foco saiu para %r e a lista fechou'
-              % fora[0]['onde'])
-finally: c.fechar()
-
-print('\n== 2b. os nomes oficiais encontram-se ==')
-# A GUARDA QUE FALTAVA, e que custou uma pergunta de uma amiga do autor:
-# «não encontro a Praia de Esmoriz».
-#
-# Encontrava-se, mas com outro nome. O OSM chama-lhe «Praia Velha», e o site
-# só sabia procurar pelo nome do OSM. A lista de águas balneares da Agência
-# Portuguesa do Ambiente — que é quem designa as praias deste país — chama-lhe
-# «Esmoriz», e é esse o nome que está na bandeira azul, no edital e na boca das
-# pessoas.
-#
-# Esta secção escreve na caixa de procura o nome OFICIAL de cada uma das 761
-# águas balneares do país e exige que alguma das sugestões seja uma praia a
-# menos de 4 km do ponto oficial. Não verifica que o site tem uma praia com
-# aquele nome — verifica a única coisa que interessa a quem procura: escrever
-# o nome leva-me àquela areia.
-#
-# Corre num carregamento de página só e sem tocar na rede: a procura é
-# síncrona e vive toda em memória, portanto as 761 consultas custam menos de
-# dois segundos. Não há desculpa para a amostragem.
-_APA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    '_source', 'aguas-balneares.json')
-if not os.path.exists(_APA):
-    semMedida('falta o _source/aguas-balneares.json — os nomes oficiais ficam por verificar')
-else:
-    _aguas = json.load(open(_APA, encoding='utf8'))['aguas']
-    # O NOME COMO UMA PESSOA O ESCREVE, e não a etiqueta abreviada da APA.
-    # A lista oficial diz «St. António» e «S. Bernardino»; ninguém escreve isso
-    # na caixa de procura, e o site guarda-os por extenso. Perguntar aqui pela
-    # forma abreviada era exigir do site uma coisa que ele não promete — e que
-    # não serve ninguém.
-    # O campo `ne` vem do próprio actualizar-balneares.js, que é quem faz a
-    # expansão: tê-la escrita também aqui, em Python, era garantir que um dia
-    # as duas divergiam.
-    _magro = json.dumps([{'n': a.get('ne') or a['n'], 'co': a['co'],
-                          'la': a['la'], 'lo': a['lo']}
-                         for a in _aguas], ensure_ascii=False)
-    # A LISTA DE REFERÊNCIA VEM DO DISCO, e não de um `fetch` da própria
-    # página: esta secção pergunta à página e confere as respostas contra a
-    # lista, e se as duas viessem do mesmo pedido, uma página sem lista dava uma
-    # referência sem lista também — ou um `fetch` que rebentava e levava a
-    # bateria com ele. É o ficheiro que o servidor serve, pela mesma ordem, e é
-    # essa ordem que o `data-i` das sugestões conta. (A secção 3 já fazia assim.)
-    _ref2b = [{'n': p['n'], 'a': p.get('a') or '', 'la': p['la'], 'lo': p['lo']}
-              for p in json.load(open(os.path.join(RAIZ, 'data', 'praias.json'),
-                                      encoding='utf8'))]
-
-    class _ProcuraMorta(Exception):
-        """A procura não responde. O erro já ficou registado; o resto da secção
-        mediria o vazio, e daria três falhas com nomes diferentes para uma causa."""
-
-    c = novo(1280, 900, False)
-    try:
-        c.js('window.__ref2b = %s; 1' % json.dumps(_ref2b, ensure_ascii=False))
-        # A PROCURA TEM DE ESTAR VIVA ANTES DE SE CONTAR O QUE ELA DEVOLVE.
-        # =============================================================
-        # Era a guarda cega desta secção: sem a lista de praias na página,
-        # NENHUMA procura dá sugestões, o tecto mede 0, os 761 nomes caem todos
-        # em «ambíguos» (0 sugestões chega a um tecto de 0) e a primeira linha
-        # dizia «✓ os 761 encontram a praia certa». Pergunta-se primeiro pelo
-        # nome de uma praia que está no ficheiro, que tem de aparecer, e
-        # espera-se por ela: a lista chega por um `fetch`, e o arranque de um
-        # runner pode ser lento — um vermelho por pressa seria outro defeito.
-        _sonda, _t0, _viva = _ref2b[0]['n'], time.time(), 0
-        while time.time() - _t0 < 15:
-            _viva = c.js(r"""(function(){ var cx = document.getElementById('procura');
-              if (!cx) return -1;
-              cx.focus(); cx.value = %s;
-              cx.dispatchEvent(new Event('input', {bubbles:true}));
-              return document.querySelectorAll('#sugestoes .sugestao[data-i]').length; })()"""
-              % json.dumps(_sonda, ensure_ascii=False)) or 0
-            if _viva > 0:
-                break
-            time.sleep(.25)
-        if _viva <= 0:
-            _rede = sorted(set(f.get('erro') or '?' for f in getattr(c, 'falhas_de_rede', [])))
-            erro('a procura não deu nenhuma sugestão para %r em 15 s, e é o nome de uma praia '
-                 'do data/praias.json: a página ficou sem a lista de praias, ou a procura '
-                 'partiu-se (%s; o ecrã diz %r)'
-                 % (_sonda, 'não há caixa de procura' if _viva < 0 else
-                    ('falhas de rede: ' + ', '.join(_rede)) if _rede else 'sem falhas de rede',
-                    c.js("(document.getElementById('procura-estado')||{}).textContent||''")))
-            raise _ProcuraMorta()
-        d = json.loads(c.js(r"""(async function(){
-          var praias = window.__ref2b;
-          var aguas = %s;
-          var caixa = document.getElementById('procura');
-          var lista = document.getElementById('sugestoes');
-          function km(a,b,x,y){ return Math.hypot((a-x)*111.32,(b-y)*84.5); }
-          /* PRIMEIRO MEDE-SE QUANTAS SUGESTÕES A LISTA MOSTRA NO MÁXIMO.
-             O app.js corta em oito, mas escrever «8» aqui era prender este
-             teste a um número que vive noutro ficheiro: no dia em que lá
-             mudasse, isto passava a mentir sem ninguém mexer nele. Mede-se. */
-          /* O QUE A PROCURA PROMETE de cada sugestão: cada palavra escrita
-             está no nome dela, ou num dos seus nomes oficiais. É com isto que
-             se confere a ambiguidade, lá em baixo. */
-          function limpa(s){ return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'')
-            .toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
-          var tecto = 0, res = [];
-          for (var i = 0; i < aguas.length; i++) {
-            caixa.focus(); caixa.value = aguas[i].n;
-            caixa.dispatchEvent(new Event('input', {bubbles:true}));
-            var its = [].slice.call(lista.querySelectorAll('.sugestao[data-i]'));
-            var perto = Infinity, alias = false;
-            for (var j = 0; j < its.length; j++) {
-              var p = praias[+its[j].dataset.i];
-              if (!p) continue;
-              var d = km(aguas[i].la, aguas[i].lo, p.la, p.lo);
-              if (d < perto) { perto = d; alias = !!its[j].querySelector('.sugestao__alias'); }
-            }
-            var termos = limpa(aguas[i].n).split(' ');
-            var homonimas = its.length > 0 && its.every(function(x){
-              var q = praias[+x.dataset.i];
-              var b = q ? limpa(q.n + ' ' + q.a) : '';
-              return termos.every(function(t){ return b.indexOf(t) !== -1; });
-            });
-            if (its.length > tecto) tecto = its.length;
-            res.push({ n: aguas[i].n, co: aguas[i].co, quantas: its.length,
-                       perto: perto, alias: alias, homonimas: homonimas,
-                       deu: its.slice(0,3).map(function(x){ return (praias[+x.dataset.i]||{}).n; }) });
-          }
-          /* A MEDIDA É 4 km, a mesma com que o actualizar-balneares.js decide
-             que uma água balnear oficial «já está no site». Este teste tem de
-             exigir exactamente o que essa ferramenta promete, nem mais nem
-             menos: com uma medida mais apertada acusava praias compridas — o
-             ponto oficial da Meia Praia de Lagos está a 2,8 km do ponto do
-             site, e as duas areias são a mesma. */
-          var maus = [], ambiguos = [], comAlias = 0;
-          for (var k = 0; k < res.length; k++) {
-            var r = res[k];
-            if (r.perto < 4) { if (r.alias) comAlias++; continue; }
-            /* LISTA CHEIA É AMBIGUIDADE, NÃO AUSÊNCIA. Seis águas balneares
-               chamam-se por um nome comum e mais nada — «Praia», «Prainha»,
-               «Lagoa», «Porto», «Ribeira», «Praia Grande». Há dezenas de
-               praias que casam com cada um deles, e nenhuma ordenação pode
-               garantir que a certa cabe nas primeiras. Quem escreve «prainha»
-               tem de acrescentar uma palavra, e isso não é um defeito do site
-               — é o que o nome dá. Distingue-se de uma ausência a sério pelo
-               que a lista devolveu: cheia é escolha a mais, curta é falta.
-               E CHEIA DE HOMÓNIMAS, não cheia de qualquer coisa. Uma procura
-               que devolvesse oito praias sem relação com o que se escreveu
-               também enchia a lista, e caía aqui com os 761 — o mesmo ✓ cego
-               da página sem lista, por outro caminho. E com tecto 0 nada
-               está cheio: 0 sugestões não chegam a ser ambiguidade. */
-            (tecto > 0 && r.quantas >= tecto && r.homonimas ? ambiguos : maus).push(r);
-          }
-          return JSON.stringify({ total: aguas.length, tecto: tecto,
-                                  maus: maus.slice(0, 12), quantos: maus.length,
-                                  ambiguos: ambiguos.map(function(x){ return x.n + ' (' + x.co + ')'; }),
-                                  comAlias: comAlias });
-        })()""" % _magro))
-        if d is None:
-            semMedida('a procura pelos nomes oficiais não devolveu nada')
-        elif not d['tecto']:
-            erro('nenhum dos %d nomes oficiais deu uma única sugestão (tecto 0): não há nada '
-                 'que conte como «encontrado»' % d['total'])
-        elif d['quantos']:
-            erro('%d dos %d nomes oficiais não encontram a praia: %s'
-                 % (d['quantos'], d['total'],
-                    json.dumps(d['maus'], ensure_ascii=False)[:600]))
-        else:
-            print('  nomes oficiais  ✓ os %d encontram a praia certa (%d pelo nome oficial '
-                  'que o cartão não mostra)' % (d['total'], d['comAlias']))
-            if d['ambiguos']:
-                print('   · %d nomes oficiais são palavras comuns e a lista enche antes '
-                      'de lá chegar: %s' % (len(d['ambiguos']), ', '.join(d['ambiguos'])))
-
-        # E O NOME QUE FEZ O ENCONTRO TEM DE APARECER. Mostrar «Praia Velha» a
-        # quem escreveu «Esmoriz» sem dizer porquê é mostrar uma praia que a
-        # pessoa não pediu — e ela fecha a lista a pensar que o site não tem a
-        # dela. O alias explica o salto.
-        alvo = json.loads(c.js(r"""(async function(){
-          var praias = window.__ref2b;
-          var p = praias.filter(function(x){ return x.a; })[0];
-          if (!p) return JSON.stringify(null);
-          var nome = p.a.split(' · ')[0];
-          var caixa = document.getElementById('procura');
-          caixa.focus(); caixa.value = nome;
-          caixa.dispatchEvent(new Event('input', {bubbles:true}));
-          var li = document.querySelector('#sugestoes .sugestao[data-i]');
-          var al = li && li.querySelector('.sugestao__alias');
-          return JSON.stringify({ escrito: nome,
-            cartao: li ? li.querySelector('.sugestao__nome').textContent : null,
-            alias: al ? al.textContent : null,
-            visivel: !!(al && al.getClientRects().length) });
-        })()"""))
-        # E A OUTRA METADE DA ALTERAÇÃO: O DESEMPATE PELO COMPRIMENTO DO NOME.
-        # =============================================================
-        # A 2b acima mede a ENTRADA dos nomes oficiais no campo de procura —
-        # «alguma das oito sugestões está a menos de 4 km do ponto oficial».
-        # Não mede a ORDENAÇÃO, e a alteração de hoje mexeu nas duas: o
-        # `pontos -= p.bl * 0.08` passou a descontar pelo comprimento do NOME e
-        # não do campo de busca inteiro. Sem isto, uma praia com três nomes
-        # oficiais tem um campo três vezes mais comprido e cai no fim da lista
-        # por causa de palavras que nem sequer aparecem no ecrã — e a 2b
-        # passava à mesma, porque oito lugares chegam para disfarçar.
-        #
-        # A asserção é a mais simples que exercita o desempate: escrever o nome
-        # EXACTO de uma praia cujo nome é único no país tem de a pôr em
-        # PRIMEIRO lugar. Se o desconto voltar a ser pelo campo inteiro, as
-        # praias com muitos nomes oficiais deixam de ganhar a sua própria
-        # procura — que é precisamente o defeito.
-        ordem = json.loads(c.js(r"""(async function(){
-          var praias = window.__ref2b;
-          function limpa(s){ return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'')
-            .toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
-          var conta = {};
-          praias.forEach(function(p){ conta[limpa(p.n)] = (conta[limpa(p.n)]||0) + 1; });
-          /* SÓ AS QUE TÊM MUITOS NOMES OFICIAIS, que são as que o desconto
-             errado penalizava, e só as de nome único, para a resposta certa
-             não ser ambígua. */
-          var alvos = praias.filter(function(p){
-            return p.a && p.a.split(' · ').length >= 2 && conta[limpa(p.n)] === 1; });
-          var caixa = document.getElementById('procura');
-          var lista = document.getElementById('sugestoes');
-          var maus = [];
-          for (var i = 0; i < alvos.length; i++) {
-            caixa.focus(); caixa.value = alvos[i].n;
-            caixa.dispatchEvent(new Event('input', {bubbles:true}));
-            var pri = lista.querySelector('.sugestao[data-i]');
-            var nome = pri ? praias[+pri.dataset.i].n : null;
-            if (nome !== alvos[i].n) maus.push({ escrito: alvos[i].n, veio: nome });
-          }
-          return JSON.stringify({ quantos: alvos.length, maus: maus.slice(0, 6),
-                                  falham: maus.length });
-        })()"""))
-        if not ordem or not ordem['quantos']:
-            semMedida('nenhuma praia tem dois nomes oficiais — o desempate fica por medir')
-        elif ordem['falham']:
-            erro('%d de %d praias com vários nomes oficiais não ganham a procura pelo '
-                 'seu próprio nome: %s'
-                 % (ordem['falham'], ordem['quantos'],
-                    json.dumps(ordem['maus'], ensure_ascii=False)[:300]))
-        else:
-            print('  desempate        ✓ as %d praias com vários nomes oficiais ganham '
-                  'a procura pelo seu próprio nome' % ordem['quantos'])
-
-        if not alvo:
-            semMedida('nenhuma praia tem nome oficial alternativo — nada a verificar')
-        elif not alvo['visivel'] or not alvo['alias']:
-            erro('escrevi %r, o cartão diz %r e nada explica porquê — o nome oficial '
-                 'que fez o encontro não aparece na sugestão'
-                 % (alvo['escrito'], alvo['cartao']))
-        else:
-            print('  o porquê         ✓ escrever %r mostra %r com «%s» ao lado'
-                  % (alvo['escrito'], alvo['cartao'], alvo['alias']))
-    except _ProcuraMorta:
-        pass    # o erro já ficou registado lá em cima, com o que o ecrã dizia
-    finally: c.fechar()
-
-print('\n== 3. praia de rio (sem dados de mar) ==')
-# A PRAIA DE RIO ESCOLHE-SE PELOS DADOS, e não pela palavra «fluvial» no nome.
-# Escrevia «fluvial» e carregava na primeira sugestão. Funcionou até ao dia em
-# que a primeira passou a ser a «Praia fluvial do Negrito» — que é uma zona de
-# banhos DE MAR em Angra do Heroísmo, com esse nome no OpenStreetMap e `m=1`
-# aqui, porque a APA lhe chama costeira e a API marinha lhe dá ondulação. A
-# secção acusava então o site de mostrar o factor «Água do mar» numa praia de
-# rio, num cartão que era mesmo de mar.
-#
-# O nome não diz se uma água é doce; o campo `m` diz, que é o que o site usa
-# para decidir. Pergunta-se ao ficheiro e escolhe-se pelo índice.
-_praias = json.load(open(os.path.join(RAIZ, 'data', 'praias.json'), encoding='utf8'))
-_rio = next((i for i, x in enumerate(_praias)
-             if x.get('m') == 0 and len(x['n']) > 14), None)
-c=novo(1280,900,False)
-try:
-    # UMA SECÇÃO QUE NÃO TEM O QUE MEDIR SALTA-SE, e não rebenta.
-    # Havia aqui dois caminhos que registavam a falha e SEGUIAM em frente: com
-    # `_rio` a None fazia-se `_praias[None]['n']`, e sem sugestão fazia-se
-    # `.click()` sobre um `querySelector` que se acabara de saber ser nulo. O
-    # `c.js` levanta RuntimeError quando o JavaScript atira — e como isso sobe
-    # até ao topo do ficheiro, uma secção sem o que medir levava consigo todas
-    # as que vinham a seguir. A excepção própria sai daqui limpa.
-    if _rio is None:
-        raise _Saltar('não há nenhuma praia de água interior no ficheiro')
-    c.js("""(function(){var i=document.getElementById('procura');
-      i.value=%s; i.dispatchEvent(new Event('input',{bubbles:true}));})()"""
-      % json.dumps(_praias[_rio]['n']))
-    time.sleep(.8)
-    # A praia de rio escolhe-se pela sugestão, não por um atalho — mas a espera
-    # é a mesma história: quarenta segundos a olhar para o nome, e não cinco a
-    # dormir. Sem isto o runner dizia que a praia de rio não abria.
-    _alvo = c.js("!!document.querySelector('.sugestao[data-i=\"%d\"]')" % _rio)
-    if not _alvo:
-        raise _Saltar('a procura por %r não devolveu a própria praia'
-                      % _praias[_rio]['n'])
-    c.js("document.querySelector('.sugestao[data-i=\"%d\"]').click()" % _rio)
-    _t0 = time.time()
-    while time.time() - _t0 < 40:
-        if c.js("document.getElementById('v-praia').textContent"): break
-        time.sleep(.3)
-    else:
-        # E SE NÃO ABRIU, é a mesma pergunta de sempre: a culpa é do site ou da
-        # API? Sem isto a secção seguia em frente e queixava-se do RODAPÉ —
-        # «não explica que é praia de rio», com o rodapé vazio porque não havia
-        # cartão nenhum. Acusar o rodapé de uma falha de rede é mandar alguém
-        # procurar um defeito que não existe.
-        _semPrevisao(c, 40)
-    time.sleep(.4)
-    d=json.loads(c.js("""JSON.stringify({praia:document.getElementById('v-praia').textContent,
-      palavra:(document.querySelector('.partes__palavra')||{}).textContent
-              || document.getElementById('v-resposta').textContent,
-      nota:((document.querySelector('.dia[aria-selected="true"] .dia__nota')||{}).textContent)||''})"""))
-    # Os factores vivem agora dentro do painel de cada parte, e só quando aberto.
-    c.js("var b=document.querySelector('button.bloco__cabeca'); if(b) b.click()"); time.sleep(.5)
-    d['factores']=json.loads(c.js("JSON.stringify([...document.querySelectorAll('.nums__nome')].map(x=>x.textContent))"))
-    # A explicação da praia de rio: sem ela, a ausência do factor «Água do mar»
-    # lá dentro dos números lê-se como avaria. Vivia na linha da fonte dos
-    # dados; essa linha saiu a pedido e a explicação ficou, sozinha.
-    rodape=c.js("(document.getElementById('v-sem-mar')||{}).textContent||''")
-    print('  praia:', d['praia'], '|', d['palavra'], '|', d['nota'])
-    print('  factores:', d['factores'])
-    if 'Água do mar' in d['factores']: erro('praia de rio não devia ter factor água')
-    if 'rio' not in rodape: erro('rodapé não explica que é praia de rio: '+rodape[:80])
-    else: print('  ✓ rodapé explica:', rodape[:70])
-except _Saltar as e:
-    semMedida('secção da praia de rio: %s' % e)
-finally: c.fechar()
-
-print('\n== 4. favoritos ==')
-c=novo(375,812,True)
-try:
-    # marca a praia de um atalho e confirma que aparece na tira
-    escolherPraia(c)
-    nome=c.js("document.getElementById('v-praia').textContent")
-    c.js("document.getElementById('v-estrela').click()"); time.sleep(.4)
-    d=json.loads(c.js("""JSON.stringify({
-      pressed:document.getElementById('v-estrela').getAttribute('aria-pressed'),
-      chips:document.querySelectorAll('.fav').length,
-      guardado:localStorage.getItem('pm:favoritos'),
-      seccao:!document.getElementById('favoritos').hidden})"""))
-    ok = d['pressed']=='true' and d['chips']==1 and not d['seccao'] is False
-    print('  marcar %-22s %s  chips=%d' % (nome[:22], '✓' if ok else '✗', d['chips']))
-    if not ok: erro('marcar favorito: %s'%d)
-    # a chave é a coordenada, não o nome — há 50 nomes repetidos no ficheiro
-    if ',' not in (d['guardado'] or ''): erro('favorito guardado sem coordenada: %s'%d['guardado'])
-
-    # a cor do chip TEM de ser a mesma que a praia aberta dá
-    cor_chip=c.js("(document.querySelector('.fav').className.match(/fav--(\\w+)/)||[])[1]||''")
-    cor_pag=c.js("document.body.getAttribute('data-cor')")
-    print('  cor do chip = cor da página  %s  (%s / %s)' % ('✓' if cor_chip==cor_pag else '✗', cor_chip, cor_pag))
-    if cor_chip!=cor_pag: erro('chip diz %s e a praia aberta diz %s'%(cor_chip,cor_pag))
-
-    # sobrevive a recarregar, e a tira pinta-se com UM par de pedidos
-    c.js("performance.clearResourceTimings()")
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=6.0)
-    d2=json.loads(c.js("""JSON.stringify({
-      chips:document.querySelectorAll('.fav').length,
-      com_cor:document.querySelectorAll('.fav[class*=fav--]').length,
-      com_forma:document.querySelectorAll('.fav__ponto svg').length,
-      pedidos:performance.getEntriesByType('resource').filter(function(r){return r.name.indexOf('open-meteo')>0}).length})"""))
-    ok2 = d2['chips']==1 and d2['com_cor']==1 and d2['com_forma']==1
-    print('  depois de recarregar         %s  %s' % ('✓' if ok2 else '✗', json.dumps(d2)))
-    if not ok2: erro('favoritos depois de recarregar: %s'%d2)
-    # cor sozinha não chega (WCAG 1.4.1): cada chip leva também a forma
-    if d2['com_cor']!=d2['com_forma']: erro('há chips com cor e sem forma')
-
-    # desmarcar limpa tudo
-    c.js("document.getElementById('v-estrela').click()"); time.sleep(.4)
-    d3=json.loads(c.js("""JSON.stringify({
-      pressed:document.getElementById('v-estrela').getAttribute('aria-pressed'),
-      escondida:document.getElementById('favoritos').hidden,
-      guardado:localStorage.getItem('pm:favoritos')})"""))
-    ok3 = d3['pressed']=='false' and d3['escondida'] and d3['guardado']=='[]'
-    print('  desmarcar                    %s  %s' % ('✓' if ok3 else '✗', json.dumps(d3)))
-    if not ok3: erro('desmarcar favorito: %s'%d3)
-finally: c.fechar()
-
-print('\n== 5. conta ==')
-# A conta é o Worker da Cloudflare (conta/ no repositório). Aqui não se fala com
-# ele: o que se prova é o que o site faz — não pedir nada sem sessão, trocar a
-# interface com sessão, abrir o Google e a Apple com o endereço certo, e tratar
-# o regresso (limpar o token do endereço, recusar um regresso que não é nosso).
-# Nas partes com sessão a conta aponta para uma porta morta (`pm:api`, que só
-# vale em localhost): os pedidos falham por REDE, e uma falha de rede não pode
-# fechar a sessão de ninguém.
-API_MORTA = 'http://127.0.0.1:9'
-SESSAO = """localStorage.setItem('pm:api', '%s');
-  localStorage.setItem('pm:sessao', JSON.stringify({
-  token:'TOKENDEENSAIOcomQUARENTAeTRESletras_abcdefg', id:'00000000-0000-4000-8000-000000000009',
-  fornecedor:'%s', email:'%s', nome:'%s'}))"""
-c=novo(375,812,True)
-try:
-    # A caixa da conta só se decide depois de o app.js correr; no primeiro
-    # arranque de um Chrome novo isso pode passar dos 2,6s do novo(). Espera-se
-    # até 6s que a caixa esteja decidida — se o «Entrar» nunca aparecer, a
-    # verificação de baixo continua a chumbar.
-    for _ in range(30):
-        if c.js("!!(window.Conta && (!document.getElementById('conta-entrar').hidden || !document.getElementById('conta-menu').hidden || !window.Conta.disponivel()))") in (True, 'true'):
+def contraste_todo(c, onde):
+    """O contraste da página inteira, ecrã a ecrã até ao fundo."""
+    alto, janela = altura_rolavel(c)
+    y, maus, vistos = 0, [], 0
+    while True:
+        rolar(c, y)
+        time.sleep(.05)
+        maus += [m for m in contraste(c) if m not in maus]
+        vistos += c.medidos
+        if y + janela >= alto - 1:
             break
-        time.sleep(.2)
-    d=json.loads(c.js("""JSON.stringify({
-      entrar:!document.getElementById('conta-entrar').hidden,
-      menu:!document.getElementById('conta-menu').hidden,
-      disponivel:window.Conta.disponivel(),
-      sessao:window.Conta.activa(),
-      pedidos:performance.getEntriesByType('resource').filter(function(r){return r.name.indexOf('praiometro-conta')>0}).length})"""))
-    # sem sessão o site não pode falar com a conta: quem só vê a praia fica anónimo
-    ok = d['pedidos']==0 and not d['sessao'] and not d['menu'] and d['entrar']==d['disponivel']
-    print('  sem sessão                   %s  %s' % ('✓' if ok else '✗', json.dumps(d)))
-    if d['pedidos']: erro('sem sessão houve %d pedidos à conta'%d['pedidos'])
-    if d['entrar']!=d['disponivel']: erro('«Entrar» visível=%s mas entrada possível=%s'%(d['entrar'],d['disponivel']))
-    # AS DUAS QUE FALTAVAM. Entravam no `ok` que decide o ✓/✗ impresso e não
-    # tinham `erro()` nenhum: o ecrã mostrava ✗ e o processo devolvia 0. À mão
-    # ainda se vê; num script — ou numa Action — passa a verde por cima de uma
-    # sessão fantasma. É o mesmo defeito do código de saída deste ficheiro.
-    if d['sessao']: erro('sem ninguém ter entrado, já há sessão: %r' % d['sessao'])
-    if d['menu']: erro('sem sessão, o menu da conta está à vista')
+        y += int(janela * .8)
+    rolar(c, 0)
+    return ver(not maus and vistos > 8, 'contraste, %s: %d textos medidos, todos se leem' % (onde, vistos),
+               'contraste, %s: %s' % (onde, maus or 'só %d textos medidos' % vistos))
 
-    # O «Entrar» abre os DOIS: a Apple e o Google, com a mesma altura.
-    c.js("document.getElementById('conta-entrar').open = true"); time.sleep(.3)
-    bt=json.loads(c.js("""JSON.stringify([].map.call(document.querySelectorAll('#conta-entrar [data-entrar]'), function(b){
-      var r=b.getBoundingClientRect(); return {f:b.getAttribute('data-entrar'), alto:Math.round(r.height), largo:Math.round(r.width),
-      texto:b.textContent.trim(), visivel:!!b.getClientRects().length}; }))"""))
-    okb = [x['f'] for x in bt]==['apple','google'] and all(x['visivel'] and x['alto']>=44 for x in bt) \
-          and len(set(x['largo'] for x in bt))==1 and 'Apple' in bt[0]['texto'] and 'Google' in bt[1]['texto']
-    print('  Apple e Google               %s  %s' % ('✓' if okb else '✗', json.dumps(bt, ensure_ascii=False)))
-    if not okb: erro('os botões de entrar não são a Apple e o Google, à vista e do mesmo tamanho: %s'%bt)
-    c.js("document.getElementById('conta-entrar').open = false")
 
-    # com sessão: a interface tem de trocar por completo
-    c.js(SESSAO % (API_MORTA, 'google', 'a@b.pt', 'Zé Teste'))
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=3.0)
-    d2=json.loads(c.js("""JSON.stringify({
-      entrar:getComputedStyle(document.getElementById('conta-entrar')).display!=='none',
-      menu:getComputedStyle(document.getElementById('conta-menu')).display!=='none',
-      inicial:document.getElementById('conta-inicial').textContent,
-      nome:document.getElementById('conta-nome').textContent,
-      activa:window.Conta.activa()})"""))
-    # a letra é a primeira do EMAIL (pedido do Renato, 28 nov), não a do nome
-    ok2 = (not d2['entrar']) and d2['menu'] and d2['inicial']=='A' and d2['nome']=='Zé Teste' and d2['activa']
-    print('  com sessão                   %s  %s' % ('✓' if ok2 else '✗', json.dumps(d2, ensure_ascii=False)))
-    if d2['entrar']: erro('«Entrar» continua visível com sessão aberta (regra [hidden] em falta?)')
-    if not ok2: erro('interface da conta com sessão (a conta inalcançável não pode fechá-la): %s'%d2)
+# ----------------------------------------------------------------- secções
+_SECCOES = []
 
-    # A Apple não dá nome: o círculo leva a primeira letra do email, e o menu
-    # mostra o email (o Renato: «devo conseguir ver com que email estou»).
-    # Sem email nenhum (sessões da Apple de antes de o pedirmos), uma
-    # silhueta neutra — nunca a maçã, que não dizia quem tinha entrado.
-    for email, letra, nome in [('x7k2@privaterelay.appleid.com', 'X', 'x7k2@privaterelay.appleid.com'),
-                               ('', '', 'Conta Apple')]:
-        c.js(SESSAO % (API_MORTA, 'apple', email, ''))
-        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
-        d3=json.loads(c.js("""JSON.stringify({
-          letra:document.getElementById('conta-inicial').textContent,
-          silhueta:!!document.querySelector('#conta-inicial svg[data-silhueta]'),
-          svgs:document.querySelectorAll('#conta-inicial svg').length,
-          nome:document.getElementById('conta-nome').textContent,
-          rotulo:document.querySelector('#conta-menu summary').getAttribute('aria-label')})"""))
-        ok3 = d3['letra']==letra and d3['silhueta']==(not letra) and d3['svgs']==(0 if letra else 1) \
-              and d3['nome']==nome and d3['rotulo']=='A tua conta: ' + nome
-        print('  sessão da Apple %-12s %s  %s' % ('com email' if email else 'sem email', '✓' if ok3 else '✗', json.dumps(d3, ensure_ascii=False)))
-        if not ok3: erro('conta da Apple %s: %s' % ('com email' if email else 'sem email', d3))
 
-    # uma sessão do tempo do Supabase já não abre nada, e não fica a ocupar lugar
-    c.js("""localStorage.setItem('pm:sessao', JSON.stringify({access_token:'x', refresh_token:'y',
-      expira:4102444800000, id:'00000000-0000-0000-0000-000000000009', email:'a@b.pt', nome:'Zé Teste', foto:''}))""")
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
-    d4=json.loads(c.js("JSON.stringify({activa:window.Conta.activa(), guardada:localStorage.getItem('pm:sessao'), entrar:!document.getElementById('conta-entrar').hidden})"))
-    ok4 = (not d4['activa']) and d4['guardada'] is None and d4['entrar']
-    print('  sessão antiga (Supabase)     %s  %s' % ('✓' if ok4 else '✗', json.dumps(d4)))
-    if not ok4: erro('a sessão do Supabase não saiu: %s'%d4)
+def seccao(nome, titulo):
+    def guardar(f):
+        _SECCOES.append((nome, titulo, f))
+        return f
+    return guardar
 
-    # A IDA. Carregar no botão e ler o endereço para onde o browser foi — da
-    # história da navegação, que guarda o pedido mesmo quando a rede o recusa:
-    # assim a prova não depende de este Mac chegar ao Google ou à Apple.
-    volta = 'http%%3A%%2F%%2F127.0.0.1%%3A%d%%2F' % PORTA
-    for fornecedor, inicio, partes in [
-        ('google', 'https://accounts.google.com/o/oauth2/v2/auth?',
-         ['client_id=386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com',
-          'redirect_uri=' + volta, 'response_type=id_token', 'scope=openid%20email%20profile']),
-        # a Apple, com o email pedido, responde por POST: volta à conta (o
-        # Worker), que reencaminha para o site com o token no fragmento
-        ('apple', 'https://appleid.apple.com/auth/authorize?',
-         ['client_id=pt.praiometro.site',
-          'redirect_uri=https%3A%2F%2Fpraiometro-conta.renato-lima-valente-dcb.workers.dev%2Fentrar%2Fapple',
-          'response_type=code%20id_token', 'response_mode=form_post', 'scope=email'])]:
-        c.js("localStorage.clear(); sessionStorage.clear()")
-        c.abrir('http://127.0.0.1:%d/praia-de-carcavelos/'%PORTA, espera=2.0)
-        c.documentos[:] = []
-        # a mala é gravada de forma SÍNCRONA, antes da navegação: lê-se aqui, na
-        # nossa origem. Depois do salto o sessionStorage já é o deles.
-        mala = json.loads(c.js("""(function(){
-          document.getElementById('conta-entrar').open = true;
-          document.querySelector('[data-entrar=%s]').click();
-          return sessionStorage.getItem('pm:entrada') || 'null'; })()""" % fornecedor) or 'null')
-        time.sleep(3.0)
-        c.cmd('Runtime.evaluate', expression='1')      # drena os eventos que chegaram
-        # O PRIMEIRO pedido para lá: o Google responde ao 127.0.0.1 desta bateria
-        # com um redireccionamento para o erro dele (o endereço de regresso não
-        # está registado), e só o pedido de ida diz o que o site mandou.
-        foi = next((u for u in c.documentos if u.startswith(inicio)), (c.documentos or ['nada'])[-1])
-        okm = bool(mala) and mala.get('fornecedor')==fornecedor and len(mala.get('nonce',''))>=40 \
-              and len(mala.get('estado',''))>=24 and mala.get('volta')=='/praia-de-carcavelos/'
-        oki = foi.startswith(inicio) and all(p in foi for p in partes) and okm \
-              and ('nonce='+mala['nonce']) in foi and ('state='+mala['estado']) in foi
-        print('  «Entrar» com %-6s          %s  %s' % (fornecedor, '✓' if oki else '✗', foi.split('?')[0]))
-        if not okm: erro('a mala da entrada com %s não ficou bem guardada: %s'%(fornecedor, mala))
-        if not oki: erro('a entrada com %s não foi para o endereço certo: %s'%(fornecedor, foi[:300]))
 
-    # O REGRESSO, simulado: o fragmento traz o token, a conta está numa porta
-    # morta. O endereço tem de ficar limpo JÁ (o token não pode ficar no
-    # histórico) e com a praia de antes; e um regresso que não é nosso não entra.
-    def regresso(mala, fragmento):
-        # Na nossa origem para mexer no armazenamento, e depois por uma página
-        # em branco: mudar só o #fragmento é uma navegação dentro do MESMO
-        # documento, e o site não arrancava outra vez — o teste media a página
-        # anterior.
-        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=1.0)
-        c.js("localStorage.clear(); sessionStorage.clear(); localStorage.setItem('pm:api', '%s')" % API_MORTA)
-        if mala:
-            c.js("sessionStorage.setItem('pm:entrada', %s)" % json.dumps(json.dumps(mala)))
-        c.abrir('about:blank', espera=0.3)
-        c.abrir('http://127.0.0.1:%d/#%s'%(PORTA, fragmento), espera=3.5)
-        return json.loads(c.js("""JSON.stringify({hash:location.hash, caminho:location.pathname, mala:sessionStorage.getItem('pm:entrada'),
-          activa:window.Conta.activa(), estado:(function(e){ return e.hidden ? '' : e.textContent; })(document.getElementById('conta-erro')),
-          aberto:document.getElementById('conta-entrar').open})"""))
-    # A volta é o CAMINHO da praia (desde 28 nov 2026): /praia-de-carcavelos/.
-    mala = {'fornecedor':'apple', 'estado':'E'*32, 'nonce':'N'*43, 'volta':'/praia-de-carcavelos/'}
-    r1 = regresso(mala, 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
-    okr1 = r1['caminho']=='/praia-de-carcavelos/' and not r1['hash'] and r1['mala'] is None and not r1['activa'] and 'entrada' in r1['estado'] and r1['aberto']
-    print('  regresso: endereço limpo     %s  %s' % ('✓' if okr1 else '✗', json.dumps(r1, ensure_ascii=False)))
-    if not okr1: erro('o regresso não limpou o endereço ou não avisou a falha: %s'%r1)
-    # Uma mala do tempo do #praia (válida 15 minutos à volta da publicação):
-    # volta à raiz com o fragmento antigo, e o app.js passa-o para o caminho.
-    r6 = regresso(dict(mala, volta='#Praia%20de%20Carcavelos'), 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
-    okr6 = r6['caminho']=='/praia-de-carcavelos/' and not r6['hash'] and r6['mala'] is None
-    print('  regresso com a mala antiga   %s  %s' % ('✓' if okr6 else '✗', json.dumps(r6, ensure_ascii=False)))
-    if not okr6: erro('a mala do tempo do #praia não voltou à praia: %s'%r6)
-    r2 = regresso(mala, 'id_token=a.b.c&state=OUTRO')
-    okr2 = 'id_token' not in r2['hash'] and not r2['activa'] and 'entrada' in r2['estado']
-    print('  regresso que não é nosso     %s  %s' % ('✓' if okr2 else '✗', json.dumps(r2, ensure_ascii=False)))
-    if not okr2: erro('um regresso com outro state não foi recusado: %s'%r2)
-    # o porquê fica registado — o motivo e os NOMES dos parâmetros, nunca o token
-    diag = json.loads(c.js("sessionStorage.getItem('pm:entrada-falha') || 'null'") or 'null')
-    okd = bool(diag) and diag.get('motivo')=='regresso-desconhecido' and diag.get('parametros')=='id_token,state' \
-          and 'a.b.c' not in json.dumps(diag)
-    print('  o porquê fica registado      %s  %s' % ('✓' if okd else '✗', json.dumps(diag, ensure_ascii=False)))
-    if not okd: erro('a falha da entrada não deixou o porquê (ou deixou o token): %s'%diag)
-    # Uma volta que parece um caminho e é outro domínio: «/\exemplo.com/» começa
-    # por uma barra só, e o browser lê-o como //exemplo.com. Tem de ficar na
-    # raiz deste site, sem o token — e não sair para lá.
-    r7 = regresso(dict(mala, volta='/\\exemplo.com/'), 'code=c.1&id_token=a.b.c&state=' + 'E'*32)
-    okr7 = r7['caminho']=='/' and 'id_token' not in r7['hash'] and r7['mala'] is None
-    print('  volta para outro domínio     %s  %s' % ('✓' if okr7 else '✗', json.dumps(r7, ensure_ascii=False)))
-    if not okr7: erro('uma volta «/\\exemplo.com/» não ficou na raiz sem o token: %s'%r7)
-    # a mala perdida no separador encontra-se no aparelho, pelo state — e é uma
-    # mala do tempo do #praia, como as que ficaram guardadas antes de 28 nov
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=1.0)
-    c.js("localStorage.clear(); sessionStorage.clear(); localStorage.setItem('pm:api', '%s')" % API_MORTA)
-    c.js("var m = %s; m.criada = Date.now(); localStorage.setItem('pm:entrada:' + m.estado, JSON.stringify(m))"
-         % json.dumps(dict(mala, estado='F'*32, volta='#Praia%20de%20Carcavelos')))
-    c.abrir('about:blank', espera=0.3)
-    c.abrir('http://127.0.0.1:%d/#code=c.1&id_token=a.b.c&state=%s'%(PORTA, 'F'*32), espera=3.5)
-    r5 = json.loads(c.js("""JSON.stringify({hash:location.hash, caminho:location.pathname, ficou:localStorage.getItem('pm:entrada:' + 'F'.repeat(32)),
-      diag:sessionStorage.getItem('pm:entrada-falha')})"""))
-    okr5 = r5['caminho']=='/praia-de-carcavelos/' and not r5['hash'] and r5['ficou'] is None and r5['diag'] is None
-    print('  mala perdida no separador    %s  %s' % ('✓' if okr5 else '✗', json.dumps(r5, ensure_ascii=False)))
-    if not okr5: erro('a mala guardada no aparelho não serviu ao regresso: %s'%r5)
-    r3 = regresso(mala, 'state=' + 'E'*32 + '&error=user_cancelled_authorize')
-    okr3 = r3['caminho']=='/praia-de-carcavelos/' and not r3['hash'] and not r3['activa'] and not r3['estado'] and not r3['aberto']
-    print('  desistir não é erro          %s  %s' % ('✓' if okr3 else '✗', json.dumps(r3, ensure_ascii=False)))
-    if not okr3: erro('desistir no ecrã da Apple deu mensagem de erro ou sujou o endereço: %s'%r3)
+# As partes do dia e as horas delas, lidas do modelo: escritas aqui à mão
+# passavam a mentir no dia em que ele mudasse.
+PARTES = json.loads(node("process.stdout.write(JSON.stringify(globalThis.Modelo.PARTES))"))
 
-    c.js("localStorage.clear(); sessionStorage.clear()")
-    c.js(SESSAO % (API_MORTA, 'google', 'a@b.pt', 'Zé Teste'))
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.5)
 
-    # fila das operações que a rede não deixou cumprir
-    d4=json.loads(c.js("""(function(){
-      localStorage.removeItem('pm:pendentes');
-      window.Conta.adiar({op:'del', id:'40.1000,-8.1000', n:'A'});
-      window.Conta.adiar({op:'add', id:'41.2000,-8.2000', n:'B'});
-      var antes = window.Conta.pendentes().length;
-      // a última acção sobre a MESMA praia manda: marcar e desmarcar sem rede
-      window.Conta.adiar({op:'add', id:'40.1000,-8.1000', n:'A'});
-      var v = window.Conta.pendentes();
-      var so = v.filter(function(x){return x.id==='40.1000,-8.1000'});
-      return JSON.stringify({antes:antes, depois:v.length, duplicadas:so.length, opFinal:so[0]&&so[0].op});
-    })()"""))
-    ok4 = d4['antes']==2 and d4['depois']==2 and d4['duplicadas']==1 and d4['opFinal']=='add'
-    print('  fila de operações por cumprir %s  %s' % ('✓' if ok4 else '✗', json.dumps(d4)))
-    if not ok4: erro('fila de pendentes: %s'%d4)
-    c.js("localStorage.removeItem('pm:pendentes')")
-
-    # os dois menus da conta são <details>: fecham ao carregar fora e com Escape,
-    # e o foco volta ao botão que os abriu
-    for qual in ['conta-menu', 'conta-entrar']:
-        if qual == 'conta-entrar':
-            c.js("localStorage.removeItem('pm:sessao')")
-            c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.0)
-        c.js("document.getElementById('%s').open = true" % qual); time.sleep(.3)
-        c.js("document.body.click()"); time.sleep(.3)
-        fora = c.js("document.getElementById('%s').open" % qual)
-        c.js("document.getElementById('%s').open = true; document.querySelector('#%s summary').focus()" % (qual, qual)); time.sleep(.3)
-        c.cmd('Input.dispatchKeyEvent', type='rawKeyDown', key='Escape', code='Escape', windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
-        c.cmd('Input.dispatchKeyEvent', type='keyUp', key='Escape', code='Escape', windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
+# =========================================================================
+@seccao('1', 'arranque, procura e escolha')
+def _():
+    f = notas()
+    for larg, alt, tema in ((375, 812, 'light'), (1280, 900, 'light')):
+        rot = '%d px' % larg
+        c = novo(larg, alt, tema)
+        d = escolher(c, FURADOURO)
+        certo = [nota(f, FURADOURO, k) for k in range(6)]
+        ver([x['nota'] for x in d['dias']] == certo and d['nota'] == certo[0] and d['palavra'] == palavra(f, FURADOURO),
+            '%s: o cartão diz %s, «%s», e os seis dias levam a nota' % (rot, d['nota'], d['palavra']),
+            '%s: o cartão devia dizer %s «%s» com os dias %s, e diz %s «%s» com %s'
+            % (rot, certo[0], palavra(f, FURADOURO), certo, d['nota'], d['palavra'], [x['nota'] for x in d['dias']]))
+        ver([(p['nota'], p['cor']) for p in d['partes']] == [(nota(f, FURADOURO, 0, q), cor(nota(f, FURADOURO, 0, q))) for q in 'md'],
+            '%s: a manhã e a tarde com a nota e a cor delas' % rot, '%s: as partes dizem %s' % (rot, d['partes']))
+        antes = contraste(c)
+        clicar(c, '#cab-manha')
         time.sleep(.3)
-        esc = c.js("document.getElementById('%s').open" % qual)
-        foco = c.js("document.activeElement.tagName + (document.activeElement.closest('#%s') ? '' : ' fora')" % qual)
-        bom = fora in (False,'false') and esc in (False,'false') and foco == 'SUMMARY'
-        print('  %-12s fecha fora/Esc  %s  (fora=%s escape=%s foco=%s)' % (qual, '✓' if bom else '✗', fora, esc, foco))
-        if fora not in (False,'false'): erro('o %s não fecha ao carregar fora' % qual)
-        if esc not in (False,'false'): erro('o %s não fecha com Escape' % qual)
-        if foco != 'SUMMARY': erro('Escape fechou o %s mas o foco ficou em %s' % (qual, foco))
+        depois = contraste(c)
+        ver(not antes and not depois, '%s: contraste, com os números fechados e abertos' % rot,
+            '%s: contraste %s' % (rot, antes + depois))
+        fechar(c)
+
+
+# O ENDEREÇO DE CADA PRAIA. Abrir /<slug>/ abre ESSA praia e não a última; os
+# endereços de antes (/#Praia%20do%20Furadouro) passam para o novo sem esperar
+# pela previsão; e o título do separador é o <title> da página gerada.
+def titulo_gerado(caminho):
+    m = re.search(r'<title>([^<]*)</title>', ler_ficheiro(SITE, caminho.strip('/'), 'index.html'))
+    return _html.unescape(m.group(1))
+
+
+@seccao('1b', 'o endereço de cada praia')
+def _():
+    notas()
+    c = novo(pagina='/%s/' % ID_SLUG[MATOSINHOS])
+    cartao(c, MATOSINHOS)
+    slug = '/%s/' % ID_SLUG[FURADOURO]
+    ir(c, slug)
+    d = cartao(c, FURADOURO)
+    ver(d['caminho'] == slug and d['titulo'] == titulo_gerado(slug),
+        '%s abre a Praia do Furadouro, e não a última vista, com o título «%s»' % (slug, d['titulo']),
+        '%s ficou em %s com o título «%s», e o da página gerada é «%s»' % (slug, d['caminho'], d['titulo'], titulo_gerado(slug)))
+    d = escolher(c, NAZARE)
+    esp = '/%s/' % ID_SLUG[NAZARE]
+    ver(d['caminho'] == esp and d['titulo'] == titulo_gerado(esp), 'escolher escreve o endereço %s e o título dele' % esp,
+        'escolher a Nazaré deixou %s, «%s»' % (d['caminho'], d['titulo']))
+
+    # O antigo passa para o novo mesmo sem previsão nenhuma. Sem notas e com a
+    # Open-Meteo morta, só a conversão do arranque pode mudar o endereço.
+    notas(None)
+    c = novo(antes='__rede.falhar = true;', pagina='/#Praia%20do%20Furadouro')
+    esperar(c, "/consegui/.test(document.getElementById('procura-estado').textContent)")
+    d = ler(c)
+    ver(d['caminho'] == slug and 'consegui' in d['estado'], '/#Praia%%20do%%20Furadouro passa para %s, mesmo sem previsão' % slug,
+        '/#Praia%%20do%%20Furadouro ficou em %s, e o ecrã diz «%s»' % (d['caminho'], d['estado']))
+    # Nome repetido: a coordenada desempata. Usa-se a última do ficheiro, para o
+    # nome sozinho (que cai na primeira) não acertar por acaso.
+    alvo = [p for p in PRAIAS if p['n'] == 'Praia dos Pescadores'][-1]
+    ir(c, '/#%s@%s' % (_up.quote(alvo['n']), alvo['id']))
+    d = ler(c)
+    ver(d['caminho'] == '/%s/' % ID_SLUG[alvo['id']], 'num nome repetido, a coordenada leva a /%s/' % ID_SLUG[alvo['id']],
+        '/#%s@%s devia ir para /%s/ e foi para %s' % (alvo['n'], alvo['id'], ID_SLUG[alvo['id']], d['caminho']))
+    # Um `%` solto rebentava o decodeURIComponent, e com ele a lista toda.
     c.js("localStorage.clear()")
-finally: c.fechar()
+    ir(c, '/#100%')
+    escrever(c, 'furadouro')
+    ver(any(s['i'] is not None for s in sugestoes(c)), 'um endereço estragado (/#100%) não deita a lista abaixo',
+        '/#100%% deitou a lista de praias abaixo: o ecrã diz «%s»' % ler(c)['estado'])
+    fechar(c)
 
-print('\n== 5b. armazenamento bloqueado (modo privado) ==')
-c=novo(375,812,True)
-try:
-    # o Safari em navegação privada atira em setItem; aqui atira em tudo
-    c.js("""(function(){
-      var mau = { getItem:function(){throw new DOMException('x')},
-                  setItem:function(){throw new DOMException('QuotaExceededError')},
-                  removeItem:function(){throw new DOMException('x')},
-                  clear:function(){throw new DOMException('x')} };
-      Object.defineProperty(window,'localStorage',{configurable:true,value:mau});
-      Object.defineProperty(window,'sessionStorage',{configurable:true,value:mau});
-      window.__erros = [];
-      addEventListener('error', function(e){ window.__erros.push(String(e.message)) });
-      addEventListener('unhandledrejection', function(e){ window.__erros.push('promessa: '+e.reason) });
-    })()""")
-    for f in ['assets/js/favoritos.js', 'assets/js/conta.js']:
-        c.js("var s=document.createElement('script');s.src='%s?t='+performance.now();document.head.appendChild(s)"%f)
-        time.sleep(.5)
-    d=json.loads(c.js("""JSON.stringify({
-      favoritos: typeof window.Favoritos === 'object',
-      conta: typeof window.Conta === 'object',
-      lista: (function(){try{return window.Favoritos.lista().length}catch(e){return 'EXCEPCAO'}})(),
-      marcar: (function(){try{return window.Favoritos.alternar({n:'X',la:40,lo:-8})}catch(e){return 'EXCEPCAO'}})(),
-      sessao: (function(){try{return String(window.Conta.activa())}catch(e){return 'EXCEPCAO'}})(),
-      erros: window.__erros})"""))
-    ok = d['favoritos'] and d['conta'] and d['lista']==0 and d['marcar']=='marcada' and not d['erros']
-    print('  tudo a atirar excepções       %s  %s' % ('✓' if ok else '✗', json.dumps(d)))
-    if not ok: erro('armazenamento bloqueado: %s'%d)
-finally: c.fechar()
+    # Duas praias com o mesmo nome no mesmo concelho.
+    notas()
+    leste = '37.0852,-7.6633'
+    c = novo(pagina='/%s/' % ID_SLUG[leste])
+    cartao(c, leste)
+    print('  ✓ /%s/ abre a Praia do Barril de %s, e não a outra' % (ID_SLUG[leste], leste))
+    # Os endereços de praias que mudaram de nome: o primeiro e o último do
+    # cadeado, com e sem a barra do fim. Quem responde é o _site/_redirects.
+    antigos = sorted((a, v['slug'], k) for k, v in CADEADO.items() for a in v.get('antigos', []))
+    for (a, s, id), barra in zip((antigos[0], antigos[-1]) if antigos else (), ('/', '')):
+        ir(c, '/%s%s' % (a, barra))
+        d = cartao(c, id)
+        ver(d['caminho'] == '/%s/' % s, '/%s%s leva a /%s/ e abre «%s»' % (a, barra, s, d['praia']),
+            '/%s%s devia levar a /%s/ e ficou em %s' % (a, barra, s, d['caminho']))
 
-print('\n== 5c. sem o conta.js, ou sem o favoritos.js ==')
-# UM FICHEIRO QUE NÃO CHEGA NÃO PODE LEVAR A PÁGINA. O app.js usava o
-# `window.Conta` e o `window.Favoritos` ao nível de cima, e sem um deles dava
-# TypeError: a lista de praias nunca chegava a ser pedida, e não havia procura
-# nem previsão. Viu-se a 28 nov com o servidor local a deixar cair o conta.js
-# (net::ERR_SOCKET_NOT_CONNECTED); lá fora basta uma rede que cai a meio, um
-# bloqueador ou um deploy a meio.
-#
-# É o próprio Chrome que recusa o ficheiro (Network.setBlockedURLs), antes da
-# primeira navegação, e pede-se à página o que ela tem de continuar a fazer:
-# encontrar Carcavelos, abrir a previsão, e nenhum erro pelo caminho. E o que
-# tem de sair: a estrela, e a conta, que fica inerte também sem o favoritos.js
-# (o conta.js está cá, mas a sincronização trabalharia contra o substituto das
-# praias). Por isso a página arranca COM sessão — numa porta morta, como na
-# secção 5 — e com Carcavelos guardada.
-#
-# A CHAVE DE CARCAVELOS vem do favoritos.js verdadeiro, corrido no Node: sem
-# ele, o app.js usa uma cópia da regra, e é contra o original que se confere.
-_CHAVE_5C = _sp.run(['node', '-e',
-    "global.window = global; global.addEventListener = function () {};"
-    "global.localStorage = { getItem: function () { return null; }, setItem: function () {} };"
-    "require(%s);"
-    "var p = require(%s).find(function (x) { return x.n === 'Praia de Carcavelos'; });"
-    "process.stdout.write(p ? window.Favoritos.id(p) : '')"
-    % (json.dumps(os.path.join(RAIZ, 'assets', 'js', 'favoritos.js')),
-       json.dumps(os.path.join(RAIZ, 'data', 'praias.json')))],
-    capture_output=True, text=True).stdout.strip()
-_ARRANQUE_5C = r"""window.__erros = [];
-  addEventListener('error', function (e) { window.__erros.push(String(e.message)); });
-  addEventListener('unhandledrejection', function (e) { window.__erros.push('promessa: ' + e.reason); });
-  try {
-    localStorage.setItem('pm:api', 'http://127.0.0.1:9');
-    localStorage.setItem('pm:sessao', JSON.stringify({ token: 'TOKENDEENSAIOcomQUARENTAeTRESletras_abcdefg',
-      id: '00000000-0000-4000-8000-000000000009', fornecedor: 'google', email: 'a@b.pt', nome: 'Zé Teste' }));
-    localStorage.setItem('pm:favoritos', JSON.stringify([{ id: %s, n: 'Praia de Carcavelos', t: 1 }]));
-  } catch (e) { }""" % json.dumps(_CHAVE_5C)
-if not _CHAVE_5C:
-    erro('a secção 5c não conseguiu a chave de Carcavelos do favoritos.js (Node) — não mediu nada')
-for _bloq, _glob, _naTira in ([('conta.js', 'Conta', 1), ('favoritos.js', 'Favoritos', 0)]
-                              if _CHAVE_5C else []):
-    antes = len(falhas)
-    c = Chrome(porta=livre())
-    try:
-        c.cmd('Emulation.setDeviceMetricsOverride', width=375, height=812, deviceScaleFactor=1, mobile=True)
-        c.cmd('Page.enable')
-        c.cmd('Network.enable')
-        c.cmd('Network.setBlockedURLs', urls=['*/assets/js/' + _bloq + '*'])
-        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=_ARRANQUE_5C)
-        c.cmd('Page.navigate', url='http://127.0.0.1:%d/' % PORTA)
-        time.sleep(2.6)
-        # O ENSAIO TEM DE TER PEGADO: o ficheiro em falta, o apanha-erros e a
-        # sessão no sítio. Um Chrome que ignorasse o bloqueio media a página
-        # inteira e dizia ✓ — a guarda cega de sempre.
-        pegou = json.loads(c.js("JSON.stringify({ falta: typeof window.%s === 'undefined',"
-                                " apanha: Array.isArray(window.__erros),"
-                                " sessao: !!localStorage.getItem('pm:sessao') })" % _glob))
-        if not all(pegou.values()):
-            erro('sem o %s: o ensaio não pegou (%s), e a secção não mediu nada' % (_bloq, pegou))
-            continue
-        # A PROCURA RESPONDE, o que quer dizer que o app.js chegou ao fim e pediu
-        # a lista de praias. Pergunta-se até ela chegar: é um fetch.
-        n, t0 = 0, time.time()
-        while time.time() - t0 < 15:
-            n = c.js(r"""(function(){ var cx = document.getElementById('procura');
-              cx.focus(); cx.value = 'carcavelos';
-              cx.dispatchEvent(new Event('input', {bubbles: true}));
-              return document.querySelectorAll('#sugestoes .sugestao[data-i]').length; })()""") or 0
-            if n > 0:
-                break
-            time.sleep(.25)
-        if n <= 0:
-            erro('sem o %s, a procura por «carcavelos» não deu sugestão nenhuma em 15 s '
-                 '(erros na página: %s)' % (_bloq, c.js("JSON.stringify(window.__erros)")))
-            continue
-        # E O ENTER ABRE A PREVISÃO. O sinal é o `pm:praia`, que o escolher() só
-        # escreve com o cartão desenhado, e traz a chave com que a praia ficou.
-        for tipo in ('rawKeyDown', 'keyUp'):
-            c.cmd('Input.dispatchKeyEvent', type=tipo, key='Enter', code='Enter',
-                  windowsVirtualKeyCode=13, nativeVirtualKeyCode=13)
-        t0 = time.time()
-        while True:
-            aberta = json.loads(c.js(r"""JSON.stringify((function(){
-              var p = null; try { p = JSON.parse(localStorage.getItem('pm:praia') || 'null'); } catch (e) {}
-              return { praia: p, dias: document.querySelectorAll('.dia').length,
-                       resultado: !document.getElementById('resultado').hidden }; })())"""))
-            veio = bool(aberta['praia'] and aberta['dias'] >= 6 and aberta['resultado'])
-            if veio or time.time() - t0 > 40:
-                break
-            time.sleep(.3)
-        if not veio:
-            estado = c.js("(document.getElementById('procura-estado')||{}).textContent") or ''
-            (semMedida if aPedirPrevisao(estado) else erro)(
-                'sem o %s, a previsão de Carcavelos não abriu em 40 s (o ecrã diz %r; %s)'
-                % (_bloq, estado, json.dumps(aberta, ensure_ascii=False)))
-        elif aberta['praia'].get('n') != 'Praia de Carcavelos':
-            erro('sem o %s, o Enter abriu %r em vez de Carcavelos' % (_bloq, aberta['praia']))
-        elif aberta['praia'].get('id') != _CHAVE_5C:
-            erro('sem o %s, Carcavelos ficou guardada com a chave %r, e a do favoritos.js é %r'
-                 % (_bloq, aberta['praia'].get('id'), _CHAVE_5C))
-        erros = json.loads(c.js("JSON.stringify(window.__erros)"))
-        if erros:
-            erro('sem o %s, a página atirou: %s' % (_bloq, erros[:3]))
-        ui = json.loads(c.js(r"""JSON.stringify({
-          estrela: getComputedStyle(document.getElementById('v-estrela')).display !== 'none',
-          entrar: !document.getElementById('conta-entrar').hidden,
-          menu: !document.getElementById('conta-menu').hidden,
-          tira: document.querySelectorAll('#favoritos:not([hidden]) .fav').length })"""))
-        if ui['estrela']:
-            erro('sem o %s, a estrela continua à vista' % _bloq)
-        if ui['entrar'] or ui['menu']:
-            erro('sem o %s e com uma sessão guardada, a conta não ficou inerte: %s' % (_bloq, ui))
-        if ui['tira'] != _naTira:
-            erro('sem o %s, a tira das praias guardadas tem %d (e devia ter %d)'
-                 % (_bloq, ui['tira'], _naTira))
-        if len(falhas) == antes:
-            print('  sem o %-13s ✓ procura e %s, 0 erros; sem estrela, conta inerte, tira com %d'
-                  % (_bloq, 'previsão' if veio else 'previsão por medir', ui['tira']))
-    finally:
-        c.fechar()
 
-print('\n== 6. página de privacidade ==')
-for w,h,mob,rot in [(375,812,True,'telemóvel'),(1280,900,False,'computador')]:
-    c=Chrome(porta=livre())
-    try:
-        c.cmd('Emulation.setDeviceMetricsOverride',width=w,height=h,deviceScaleFactor=1,mobile=mob)
-        c.abrir('http://127.0.0.1:%d/privacidade.html'%PORTA, espera=1.6)
-        con=contraste(c)
-        d=json.loads(c.js("""JSON.stringify({
-          transbordo:document.documentElement.scrollWidth+'/'+innerWidth,
-          h2:document.querySelectorAll('h2').length,
-          pendentes:document.querySelectorAll('.texto__pendente').length,
-          volta:!!document.querySelector('.texto__voltar a')})"""))
-        ok = d['transbordo'].split('/')[0]==d['transbordo'].split('/')[1] and d['volta'] and not con
-        print('  %-11s %s contraste=%d %s' % (rot, '✓' if ok else '✗', len(con), json.dumps(d)))
-        if con: erro('privacidade %s contraste: %s'%(rot,con))
-        if not ok: erro('privacidade %s: %s'%(rot,d))
-        if d['pendentes']: erro('privacidade: %d bloco(s) ainda por preencher'%d['pendentes'])
-    finally: c.fechar()
+# O COMPUTADOR: o painel à esquerda, o mapa à direita, e os dois sempre à vista.
+_CAIXAS = r"""(function(){ var r = {}, q = {lado: '#lado', mapa: '#mapa', capsula: '#capsula', retrato: '#retrato', onde: '#onde',
+    melhores: '#melhores', fechar: '#v-fechar', topo: '.topo', rodape: '.rodape', dias: '#dias', procura: '.procura__caixa', resultado: '#resultado'};
+  Object.keys(q).forEach(function(k){ var e = document.querySelector(q[k]), b = e && e.getBoundingClientRect();
+    r[k] = b && b.width && b.height ? {x: Math.round(b.left), y: Math.round(b.top), l: Math.round(b.width), a: Math.round(b.height)} : null; });
+  r.W = innerWidth; r.H = innerHeight; r.Y = Math.round(scrollY); r.alto = document.documentElement.scrollHeight; return r;})()"""
+_LISTA = r"""[].slice.call(document.querySelectorAll('#melhores .melhor')).map(function(b){ var t = function(s){ return b.querySelector(s).textContent; };
+  return {i: +b.dataset.i, nome: t('.melhor__nome'), onde: t('.melhor__onde'), nota: +t('.pas'), cor: b.querySelector('.pas').className.replace(/.*pas--(\w+).*/, '$1'), lido: b.getAttribute('aria-label')}; })"""
 
-print('\n== 6b. o mapa «Onde fica» ==')
-c=novo(375,812,True)
-try:
-    escolherPraia(c)
-    d=json.loads(c.js('''JSON.stringify({
-      visivel: !document.getElementById('mapa').hidden,
-      formas: document.querySelectorAll('.m-terra').length,
-      rotulos: [...document.querySelectorAll('.m-nome')].map(t=>t.textContent),
-      ponto: !!document.querySelector('.m-ponto'),
-      fora: [...document.querySelectorAll('.m-nome')].filter(t=>{
-        const b=t.getBBox(); return b.x<0 || b.x+b.width>640; }).map(t=>t.textContent),
-      transbordo: document.documentElement.scrollWidth+'/'+innerWidth})'''))
-    print('  desenhado    %s  %d formas, %d rótulos' % ('✓' if d['visivel'] else '✗', d['formas'], len(d['rotulos'])))
-    if not d['visivel']: erro('o mapa não apareceu')
-    if d['formas'] < 3: erro('o mapa tem só %d formas — a vista está vazia' % d['formas'])
-    if not d['ponto']: erro('o mapa não marca a praia')
-    # ZERO RÓTULOS PASSAVA. O `fora` é um filtro sobre `rotulos`, e um filtro
-    # sobre lista vazia dá lista vazia — logo «todos dentro da tela» era ✓ com
-    # o mapa sem um único nome de concelho. Provado por mutação, trocando o
-    # `postos.map` por `[].map`: «12 formas, 0 rótulos / rótulos ✓ todos dentro
-    # da tela / FALHAS: 0». A ausência tem de ser um erro, não um vazio.
-    if len(d['rotulos']) < 3:
-        erro('o mapa desenhou %d rótulos de concelho — sem nomes ninguém sabe onde '
-             'fica a praia' % len(d['rotulos']))
-    elif d['fora']: erro('rótulos fora da tela: %s' % d['fora'])
-    else: print('  rótulos      ✓ %d, todos dentro da tela' % len(d['rotulos']))
-    if d['transbordo'].split('/')[0] != d['transbordo'].split('/')[1]:
-        erro('o mapa faz a página transbordar: %s' % d['transbordo'])
 
-    # O MAPA ALINHA COM OS IRMÃOS. Teve um gutter próprio por cima do gutter do
-    # <section class="resultado"> que o contém, e ficava 16 px para dentro de
-    # cada lado — 311 px onde o aviso das bandeiras media 343. Compara-se com o
-    # aviso porque é o vizinho de baixo, que é onde a diferença se via.
-    torto=False
-    for larg in (375, 700, 1000):
-        c.cmd('Emulation.setDeviceMetricsOverride', width=larg, height=900,
-              deviceScaleFactor=1, mobile=larg < 620)
-        time.sleep(.45)
-        cx=json.loads(c.js('''JSON.stringify(['.mapa__tela', '.aviso-bandeiras'].map(function (k) {
-          var r = document.querySelector(k).getBoundingClientRect();
-          return [Math.round(r.left), Math.round(r.width)]; }))'''))
-        if cx[0] != cx[1]:
-            torto=True
-            erro('a %d px o mapa não alinha com o aviso: tela %s, aviso %s' % (larg, cx[0], cx[1]))
-    if not torto: print('  alinhado     ✓ a mesma largura do aviso a 375, 700 e 1000 px')
-    c.cmd('Emulation.setDeviceMetricsOverride', width=375, height=812, deviceScaleFactor=1, mobile=True)
+def mapa_pronto(c, prazo=45):
+    """Espera pelo mapa a sério, parado e todo pintado: o `data-pronto` vem antes disso."""
+    if not esperar(c, "document.getElementById('mapa').hasAttribute('data-pronto') && !!window.__mapa && !__mapa.mapa.isMoving() && __mapa.mapa.loaded()", prazo):
+        d = c.js("[Mapa.possivel(), document.getElementById('mapa').hasAttribute('data-pronto'), document.getElementById('mapa').hasAttribute('data-desenho'), window.__mapa ? __mapa.mapa.isMoving() : null, window.__mapa ? __mapa.mapa.loaded() : null]")
+        quadros = c.js("new Promise(function(ok){ var n = 0; (function f(){ n++; requestAnimationFrame(f); })(); setTimeout(function(){ ok(n); }, 3000); })")
+        # Um Chrome que deixou de pintar não mede nada: isso não é defeito do site.
+        (erro if quadros > 2 else semMedida)('o mapa não abriu em %d s (há WebGL, pronto, em desenho, a mexer, todo pintado: %s; %d quadros em 3 s)' % (prazo, d, quadros))
+        raise Saltar()
 
-    # A PROMESSA: o mapa existe para não haver pedidos a terceiros. Se um dia
-    # alguém trocar isto por tiles, o site passa a mandar o IP de quem visita
-    # para outro servidor — e a página do Perfil promete o contrário.
-    hosts=json.loads(c.js('''JSON.stringify([...new Set(
-      performance.getEntriesByType('resource')
-        .map(r=>new URL(r.name).host).filter(h=>h!==location.host))])'''))
-    permitidos={'api.open-meteo.com','marine-api.open-meteo.com'}
-    intrusos=[h for h in hosts if h not in permitidos]
-    if intrusos: erro('o site contactou servidores que não devia: %s' % intrusos)
-    else: print('  sem terceiros ✓ só %s' % ', '.join(sorted(hosts)))
-finally: c.fechar()
 
-print('\n== 6c. as duas partes do dia ==')
-c=novo(375,812,True)
-try:
-    escolherPraia(c)
-    modos={'junto':0,'partido':0,'sem':0}
-    for dia in range(6):
-        c.js("document.getElementById('dia-%d').click()" % dia); time.sleep(.4)
-        d=json.loads(c.js(r"""JSON.stringify({
-          classe: document.getElementById('v-partes').className,
-          resposta: document.getElementById('v-resposta').textContent,
-          fatias: [...document.querySelectorAll('.fatia')].map(x => ({
-            nome: (x.querySelector('.fatia__nome')||{}).textContent,
-            nota: (x.querySelector('.fatia__nota')||{}).textContent,
-            lido: (x.querySelector('.visually-hidden')||{}).textContent})),
-          blocos: [...document.querySelectorAll('.bloco')].map(x => ({
-            nome: (x.querySelector('.bloco__nome')||{}).textContent,
-            palavra: (x.querySelector('.bloco__palavra')||{}).textContent,
-            nota: ((x.querySelector('.bloco__nota')||{}).textContent) || '',
-            cor: [...x.classList].filter(k => k.indexOf('parte--') === 0 && k !== 'parte--passou')[0] || '',
-            temIcone: !!x.querySelector('.bloco__icone svg'),
-            lido: (x.querySelector('.visually-hidden')||{}).textContent})),
-          palavraJunto: (document.querySelector('.partes__palavra')||{}).textContent || '',
-          iconeJunto: !!document.querySelector('.partes__icone svg'),
-          notaDoDia: ((document.querySelector('.dia[aria-selected="true"] .dia__nota')||{}).textContent) || '',
-          transbordo: document.documentElement.scrollWidth+'/'+innerWidth})"""))
-        # A MANHÃ E A TARDE SÃO SEMPRE DOIS BLOCOS. Houve uma versão em que os
-        # dias iguais vinham num bloco só, e o cartão mudava de feitio
-        # consoante o dia. Se voltar, isto apanha.
-        if not d['blocos']:
-            print('  dia %d        · sem previsão para as duas partes' % dia)
-            modos['sem'] += 1; continue
-        if len(d['blocos']) != 2:
-            erro('dia %d: %d blocos, deviam ser sempre 2' % (dia, len(d['blocos']))); continue
-        if d['fatias']:
-            erro('dia %d: voltou o estado de bloco único (%d fatias)' % (dia, len(d['fatias'])))
-        for b in d['blocos']:
-            if not b['palavra']: erro('dia %d: bloco sem palavra' % dia)
-            if b['nota'] and not b['temIcone']: erro('dia %d: bloco com nota e sem ícone' % dia)
-        notas = [b['nota'] for b in d['blocos'] if b['nota']]
-        nomes = [b['nome'] for b in d['blocos']]
-        cores = [b['cor'] for b in d['blocos']]
-        difere = cores[0] != cores[1]
-        modos['partido' if difere else 'junto'] += 1
-        # A frase por cima só quando uma das partes NÃO TEM número: aí não há
-        # nada no bloco que explique porquê. Quando as duas têm nota, os dois
-        # blocos já dizem qual é a melhor, e repeti-lo por extenso («A manhã
-        # está melhor») era dizer duas vezes a mesma coisa — saiu a pedido.
-        semNumero = any(not b['nota'] for b in d['blocos'])
-        diaSemNota = not d['notaDoDia']
-        # A LINHA POR CIMA DOS BLOCOS SAIU, a pedido. Ela existia para explicar
-        # uma parte sem número — e desde que a penalização entra na nota, não
-        # há partes sem número. Fica a asserção do contrário: nunca há texto.
-        if d['resposta'].strip():
-            erro('dia %d: voltou a haver texto por cima dos blocos: %r' % (dia, d['resposta']))
-        if semNumero:
-            erro('dia %d: uma parte ficou sem número — todas têm de ter nota' % dia)
-        if diaSemNota:
-            erro('dia %d: a tira ficou sem nota — todos os dias têm de ter uma' % dia)
+def mapa_parado(c):
+    """Espera que o mapa acabe o voo que tem em curso."""
+    time.sleep(.15)
+    esperar(c, "!__mapa.mapa.isMoving()", 15)
+    time.sleep(.15)
 
-        if [n.split(' ·')[0] for n in nomes] != ['Manhã','Tarde']:
-            erro('dia %d: nomes das partes: %s' % (dia, nomes))
 
-        # A ARITMÉTICA FECHA À VISTA. É a queixa que originou este desenho, e
-        # esta é a asserção que impede que volte. A linha «Nota do dia 74 em
-        # 100» saiu do cartão a pedido — mas a nota do dia NÃO saiu do ecrã:
-        # está na célula deste dia, na tira, e é essa que tem de ser a média das
-        # duas que estão nos blocos. floor(x+0.5) e não round(): o Python
-        # arredonda 80,5 para 80 e o Math.round do JS para 81.
-        # Um dia sem número é legítimo (veto) e é tratado acima: aqui só se
-        # verifica que, QUANDO há número, ele é mesmo a média das duas.
-        if len(notas) == 2 and not diaSemNota:
-            media = int(sum(int(n) for n in notas)/2 + 0.5)
-            # A nota do dia é a MÉDIA das duas — e nunca acima do que a
-            # penalização do próprio dia deixa. O tecto existe por um caso
-            # real: a chuva soma-se ao longo do dia, portanto o DIA pode estar
-            # vetado com as duas partes sãs, e aí a média delas seria alta de
-            # mais para um dia chumbado. O que NÃO pode acontecer nunca é o
-            # dia valer MAIS do que as suas partes — era essa a queixa.
-            if int(d['notaDoDia']) > media:
-                erro('dia %d: a tira diz %s e a média das duas é %d — o dia não pode valer MAIS: %s'
-                     % (dia, d['notaDoDia'], media, notas))
-        if d['transbordo'].split('/')[0] != d['transbordo'].split('/')[1]:
-            erro('dia %d: o cartão faz transbordar (%s)' % (dia, d['transbordo']))
-    print('  6 dias        ✓ sempre dois blocos — %d com cores iguais, %d diferentes, %d sem dados'
-          % (modos['junto'], modos['partido'], modos['sem']))
+def etiqueta(c):
+    """A praia com o nome escrito no mapa: {nome, nota, lido}, ou None."""
+    return c.js(r"""(function(){ var e = document.querySelector('#mapa .etiqueta:not(.etiqueta--sobre)'); if(!e) return null;
+      var n = e.querySelector('.pas'); return {nome: e.querySelector('.etiqueta__nome').textContent, nota: n ? +n.textContent : null, lido: e.getAttribute('aria-label')}; })()""")
 
-    # A LEI: NENHUM NÚMERO SEM A SUA PALAVRA AO LADO. É o que cura o 76 amarelo
-    # encostado ao 73 verde — deixa de ser contradição e passa a classificação.
-    orfaos=json.loads(c.js(r"""(function(){
-      var maus = [];
-      document.querySelectorAll('.fatia').forEach(function (x) {
-        if (x.querySelector('.fatia__nota') && !x.querySelector('.fatia__nome')) maus.push('fatia');
-      });
-      document.querySelectorAll('.bloco').forEach(function (x) {
-        if (x.querySelector('.bloco__nota') && !x.querySelector('.bloco__palavra')) maus.push('bloco');
-      });
-      document.querySelectorAll('.dia').forEach(function (x) {
-        if (x.querySelector('.dia__nota') && !x.querySelector('.dia__palavra')) maus.push('dia');
-      });
-      return JSON.stringify(maus);})()"""))
-    if orfaos: erro('há números sem palavra ao lado: %s' % orfaos)
-    else: print('  a lei          ✓ nenhum número aparece sem a sua palavra')
 
-    # As partes dizem-se por nome, nunca por hora de relógio.
-    horas=json.loads(c.js(r"""JSON.stringify(
-      (document.getElementById('veredicto').innerText.match(/\d+\s*h\b(?!\/)/g) || []))"""))
-    if horas: erro('o cartão mostra horas de relógio: %s' % horas)
-    else: print('  sem relógio   ✓ diz «Manhã» e «Tarde», e mais nada')
+def as_melhores(f, k=0, regiao=lambda p: p['r'] not in ('Açores', 'Madeira') and p['m']):
+    """As notas que «As melhores» tem de mostrar: a melhor de cada concelho, até 5, de 45 para cima."""
+    melhor = {}
+    for p in PRAIAS:
+        n = nota(f, p['id'], k)
+        if regiao(p) and n is not None and n >= 45:
+            melhor[p['c']] = max(melhor.get(p['c'], 0), n)
+    return sorted(melhor.values(), reverse=True)[:5]
 
-    # O «✕» saiu: lê-se como avaria ou como «fechado», nunca como «não vale a pena».
-    if '✕' in c.js("document.getElementById('resultado').innerText"):
-        erro('o ✕ voltou ao ecrã')
-    else: print('  sem ✕          ✓ onde não há nota, há palavras')
 
-    con=contraste(c)
-    if con: erro('contraste no cartão: %s' % con)
-    else: print('  contraste     ✓ limpo')
+@seccao('1c', 'o computador: o painel e o mapa')
+def _():
+    f = notas()
+    c = novo(1280, 900, webgl=True)
+    esperar(c, _LISTA + '.length')
+    b = c.js(_CAIXAS)
+    ver(b['lado'] and b['mapa'] and b['lado']['x'] == 0 and 400 <= b['lado']['l'] <= 540 and b['mapa']['x'] >= b['lado']['l']
+        and b['mapa']['x'] + b['mapa']['l'] <= b['W'] and b['mapa']['y'] >= 0 and b['mapa']['y'] + b['mapa']['a'] <= b['H'] and b['mapa']['a'] > .9 * b['H'],
+        'o painel (%s px) e o mapa lado a lado, os dois inteiros no ecrã' % b['lado']['l'], 'o painel e o mapa não estão lado a lado: %s' % b)
+    ver(not b['capsula'] and not b['retrato'] and not b['onde'], 'nem cápsula, nem retrato, nem mapa pequeno: isso é do telemóvel',
+        'no computador vê-se o que é do telemóvel: %s' % {k: b[k] for k in ('capsula', 'retrato', 'onde') if b[k]})
+    mapa_pronto(c)
+    l = c.js(_LISTA)
+    titulo = c.js("document.querySelector('.melhores__titulo').textContent")
+    ver(titulo == 'As melhores hoje Continente' and [x['nota'] for x in l] == as_melhores(f)
+        and len({x['onde'] for x in l}) == len(l) and all(x['nota'] == nota(f, PRAIAS[x['i']]['id']) and x['cor'] == cor(x['nota'])
+                                                         and x['onde'] == PRAIAS[x['i']]['c'] for x in l),
+        '«As melhores hoje»: %s, uma por concelho' % ', '.join('%s %d' % (x['nome'], x['nota']) for x in l),
+        '«As melhores» diz «%s» com %s, e as notas certas são %s' % (titulo, l, as_melhores(f)))
+    ver(all(x['lido'].startswith(x['nome'] + ', ' + x['onde'] + ', ') and x['lido'].endswith('nota %d' % x['nota']) for x in l),
+        'e cada uma lê-se inteira: «%s»' % l[0]['lido'], 'os botões das melhores leem-se %s' % [x['lido'] for x in l])
 
-    d=json.loads(c.js(r"""JSON.stringify({
-      dias: document.querySelectorAll('.dia').length,
-      /* UMA fila: todas as células com o mesmo topo. Contar colunas deixou de
-         servir — com grid-auto-flow: column as faixas são implícitas e o
-         gridTemplateColumns computa para «none». */
-      linhas: [...new Set([...document.querySelectorAll('.dia')].map(
-        x => Math.round(x.getBoundingClientRect().top)))].length,
-      largura: Math.round((document.querySelector('.dia')||{getBoundingClientRect:()=>({width:0})}).getBoundingClientRect().width),
-      rolo: document.getElementById('dias').scrollWidth > document.getElementById('dias').clientWidth + 1,
-      roloPagina: document.documentElement.scrollWidth > innerWidth + 1,
-      palavras: [...document.querySelectorAll('.dia__palavra')].map(x => x.textContent).filter(Boolean).length})"""))
-    antes = len(falhas)
-    if d['dias'] != 6: erro('a tira deixou de ter 6 dias: %d' % d['dias'])
-    if d['linhas'] != 1: erro('a tira partiu-se em %d linhas — devia ser uma fila' % d['linhas'])
-    # A célula tem de manter o tamanho que tem no computador. Houve uma versão
-    # a apertar os seis para dentro dos 375 px: davam 53 px cada, obrigavam a
-    # abreviar «Amanhã» e a palavra partia-se em três linhas. Saiu a pedido.
-    if d['largura'] < 88: erro('a célula encolheu para %d px — devia ficar nos ~90' % d['largura'])
-    # A tira ROLA no telemóvel, e é assim de propósito: os seis ao tamanho do
-    # computador não cabem em 343 px de cartão. O que NÃO pode rolar é a página.
-    if not d['rolo']: erro('a tira devia rolar a 375 px e não rola')
-    if d['roloPagina']: erro('é a PÁGINA que rola na horizontal, e não só a tira')
-    if d['palavras'] != 6: erro('só %d dos 6 dias têm palavra' % d['palavras'])
-    # Só a seguir a nenhum ✗: um ✓ por baixo de um erro lê-se como aprovação
-    # daquilo que acabou de falhar.
-    if len(falhas) == antes:
-        print('  tira          ✓ 6 dias numa fila de %d px, a tira rola e a página não' % d['largura'])
+    # Escolher uma: o cartão no lugar da lista, e o mapa vai até lá.
+    segunda = l[1]
+    clicar(c, '.melhor[data-i="%d"]' % segunda['i'])
+    d = cartao(c, PRAIAS[segunda['i']]['id'])
+    b = c.js(_CAIXAS)
+    ver(d['praia'] == segunda['nome'] and d['nota'] == segunda['nota'] and b['resultado'] and not b['melhores'] and b['fechar'],
+        'escolher a 2.ª põe o cartão dela no lugar da lista', 'escolher %s deu %s, com a lista %s' % (segunda, d, b['melhores']))
+    ver(foco(c) == '#resultado', 'o foco passa para o cartão', 'depois de escolher, o foco ficou em %s' % foco(c))
+    mapa_parado(c)
+    e = etiqueta(c)
+    ver(e and e['nome'] == segunda['nome'] and e['nota'] == segunda['nota'] and c.js("__mapa.naVista(%d)" % segunda['i']) and not c.js("__mapa.emCasa()"),
+        'e o mapa foi até ela, com o nome e a nota escritos', 'o mapa devia estar em %s: etiqueta %s, à vista %s'
+        % (segunda['nome'], e, c.js("__mapa.naVista(%d)" % segunda['i'])))
 
-    # O que rebenta primeiro numa tira apertada é o TEXTO a passar por cima do
-    # contorno — aconteceu duas vezes seguidas («Amanhã» a medir 47,5 px numa
-    # célula com 46 úteis, e a terceira linha da palavra cortada) e nenhuma das
-    # contas anteriores dava por isso, porque contam colunas e não pixéis.
-    fora=json.loads(c.js(r"""JSON.stringify(
-      [...document.querySelectorAll('.dia')].flatMap(function (cel) {
-        var r = cel.getBoundingClientRect(), cs = getComputedStyle(cel);
-        var e = parseFloat(cs.paddingLeft), d = parseFloat(cs.paddingRight);
-        return [...cel.children].filter(function (k) {
-          var q = k.getBoundingClientRect();
-          return q.width > r.width - 4 - e - d + .5 || q.bottom > r.bottom - 1;
-        }).map(function (k) { return k.className + ' "' + k.innerText.replace(/\s+/g, ' ') + '"'; });
-      }))"""))
-    if fora: erro('texto a sair da célula do dia: %s' % fora)
-    else: print('  cabe na fila  ✓ nome, nota e palavra dentro da célula')
-
-    alturas=json.loads(c.js(r"""JSON.stringify([...new Set(
-      [...document.querySelectorAll('.dia')].map(function (x) {
-        return Math.round(x.getBoundingClientRect().height); }))])"""))
-    if len(alturas) != 1: erro('as seis células ficaram com alturas diferentes: %s' % alturas)
-    else: print('  fila direita  ✓ as seis células com a mesma altura (%d px)' % alturas[0])
-
-    # O ANEL DO DIA ESCOLHIDO, e o dia escolhido À VISTA. Os dois já se
-    # partiram nesta tira: o `overflow-x` cortava os 2 px do anel do lado
-    # esquerdo (contorno reto à esquerda e redondo à direita, commit b7cd579),
-    # e o innerHTML novo do `desenharDias` punha o `scrollLeft` a zero — quem
-    # rolasse até «Segunda» e lhe tocasse via-a sair do ecrã.
-    def tira():
-        return json.loads(c.js(r"""JSON.stringify((function () {
-          var t = document.getElementById('dias');
-          var sel = t.querySelector('.dia[aria-selected="true"]');
-          var tr = t.getBoundingClientRect(), sr = sel.getBoundingClientRect();
-          return { qual: sel.querySelector('.dia__nome').innerText.trim(),
-                   esq: Math.round(sr.left - tr.left), dir: Math.round(tr.right - sr.right),
-                   dentro: sr.left >= tr.left - .5 && sr.right <= tr.right + .5 };})())"""))
-    c.js("document.getElementById('dia-0').click()"); time.sleep(.6)
-    d0 = tira()
-    if d0['esq'] < 3: erro('o anel do dia escolhido fica cortado à esquerda (folga %d px)' % d0['esq'])
-    c.js("document.getElementById('dia-5').click()"); time.sleep(.6)
-    d5 = tira()
-    if not d5['dentro']: erro('escolher o último dia deixa-o fora de vista: %s' % d5)
-    elif d5['dir'] < 3: erro('o anel do último dia fica cortado à direita (folga %d px)' % d5['dir'])
-    else: print('  anel e rolo   ✓ folga de 3 px nos dois topos, e o dia escolhido vem à vista')
-
-    # E EM CIMA. `overflow-x: auto` obriga o `overflow-y` a passar de `visible`
-    # a `auto`: uma tira que rola aos lados corta TAMBÉM em cima e em baixo. Já
-    # aconteceu duas vezes — nos favoritos e agora nos dias — e a segunda foi
-    # pior, porque ao anel de 3 px do escolhido soma-se o `:hover` que levanta o
-    # cartão 2. Mede-se em repouso E com o cartão levantado, que é o estado em
-    # que um telemóvel fica depois do toque.
-    def folgas():
-        return json.loads(c.js(r"""JSON.stringify(
-          ['#dias', '.favoritos__lista'].flatMap(function (k) {
-            var t = document.querySelector(k);
-            if (!t || getComputedStyle(t).overflowX === 'visible') return [];
-            var tr = t.getBoundingClientRect();
-            return [...t.children].flatMap(function (x) {
-              var r = x.getBoundingClientRect();
-              var n = (getComputedStyle(x).boxShadow.match(/-?\d+(?:\.\d+)?px/g) || []).map(parseFloat);
-              var esp = n.length >= 4 ? n[3] + n[2] : 0;          /* espalhamento + desfoque */
-              var cima = (r.top - esp) - tr.top, baixo = tr.bottom - (r.bottom + esp);
-              return (cima < -.5 || baixo < -.5)
-                ? [k + ' «' + x.innerText.replace(/\s+/g, ' ').slice(0, 12) + '»: cima ' +
-                   cima.toFixed(1) + ', baixo ' + baixo.toFixed(1)] : [];
-            });
-          }))"""))
-    r = folgas()
-    if r: erro('contorno cortado na vertical: %s' % r)
-    # O :hover colado depois do toque — o estado real de um telemóvel.
-    c.js(r"""(function(){
-      /* O levantar LÊ-SE da folha de estilo, não se escreve aqui à mão: senão,
-         quem aumentasse o translateY do :hover passava por esta guarda sem ela
-         dar por nada, e o corte voltava. */
-      var alto = 0;
-      [...document.styleSheets].forEach(function (ss) {
-        /* `if (r.cssRules) return anda(...)` NÃO serve: desde o CSS Nesting,
-           no Chrome TODA a regra de estilo tem um `cssRules` vazio — que é
-           verdadeiro — e a regra era tratada como contentor sem nunca se lhe
-           olhar para o selector. Custou-me duas mutações a passar em falso:
-           `alto` ficava a 0, não se levantava nada, e a guarda dizia ✓ com o
-           contorno cortado. Por isso: primeiro o selector, e só se desce onde
-           há mesmo filhos. */
-        try { (function anda(rs) { [...rs].forEach(function (r) {
-          if (r.selectorText === '.dia:hover' && r.style && r.style.transform) {
-            var m = r.style.transform.match(/translateY\((-?[\d.]+)px\)/);
-            if (m) alto = Math.max(alto, Math.abs(parseFloat(m[1])));
-          }
-          if (r.cssRules && r.cssRules.length) anda(r.cssRules);
-        });})(ss.cssRules); } catch (e) {}
-      });
-      if (!alto) throw new Error('não encontrei o translateY do .dia:hover');
-      var s = document.createElement('style'); s.id = 'forcar-hover';
-      s.textContent = '.dia[aria-selected="true"]{transform:translateY(-' + alto + 'px)}';
-      document.head.appendChild(s);
-      return alto;})()"""); time.sleep(.4)
-    rh = folgas()
-    c.js("document.getElementById('forcar-hover').remove()")
-    if rh: erro('com o cartão levantado, o contorno é cortado: %s' % rh)
-    if not r and not rh: print('  anel inteiro  ✓ nada cortado em cima nem em baixo, levantado ou não')
-    c.js("document.getElementById('dia-0').click()"); time.sleep(.4)
-finally: c.fechar()
-
-print('\n== 6d. o dia que chumba com as duas partes sãs ==')
-# NÃO é um caso teórico e NÃO acontece na previsão de hoje, por isso tem de ser
-# forçado: o veto da chuva conta os milímetros por SOMA e o dia é a união exacta
-# das duas partes, logo 1,2 mm de manhã e 1,2 à tarde passam as duas — o veto é
-# aos 2 — e o dia chumba em 2,4. Enquanto o cartão teve a linha «Nota do dia»,
-# era ela que dizia «Hoje não tem nota: chuva a sério». Essa linha saiu a pedido,
-# e sem esta guarda o ecrã volta a ficar com barra vermelha por cima de dois
-# blocos verdes de 94 sem nada a explicar porquê.
-ENXERTO = r"""
-(function () {
-  var t = setInterval(function () {
-    if (!window.Modelo || !window.Modelo.avaliarDia) return;
-    clearInterval(t);
-    var orig = window.Modelo.avaliarDia, n = 0;
-    window.Modelo.avaliarDia = function () {
-      var r = orig.apply(this, arguments);
-      if (n++ === 0 && r && r.v && r.partes[0] && r.partes[0].v && r.partes[1] && r.partes[1].v) {
-        /* o DIA chumbado com as duas partes sãs: a nota do dia cai na banda do
-           vermelho, que é o que substituiu a frase que explicava isto. */
-        r.v.nota = 41; r.v.cor = 'vermelho'; r.v.vetos = ['chuva a sério'];
-        r.partes[0].v.nota = 94; r.partes[0].v.cor = 'verde'; r.partes[0].v.vetos = [];
-        r.partes[1].v.nota = 94; r.partes[1].v.cor = 'verde'; r.partes[1].v.vetos = [];
-      }
-      return r;
-    };
-  }, 5);
-})();
-"""
-c=Chrome(porta=livre())
-try:
-    c.cmd('Emulation.setDeviceMetricsOverride',width=375,height=812,deviceScaleFactor=1,mobile=True)
-    c.cmd('Page.addScriptToEvaluateOnNewDocument', source=ENXERTO)
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.6)
-    escolherPraia(c)
-    d=json.loads(c.js(r"""JSON.stringify({
-      resposta: document.getElementById('v-resposta').textContent,
-      notas: [...document.querySelectorAll('.bloco__nota')].map(x => x.textContent),
-      notaTira: ((document.querySelector('.dia[aria-selected="true"] .dia__nota')||{}).textContent)||'',
-      cor: document.body.getAttribute('data-cor')})"""))
-    if d['notas'] != ['94','94'] or d['cor'] != 'vermelho':
-        print('  · o enxerto não pegou (%s / %s) — secção sem valor nesta corrida' % (d['notas'], d['cor']))
-    elif not d['notaTira']:
-        erro('o dia chumbado ficou sem nota na tira — todos os dias têm de ter uma')
-    elif int(d['notaTira']) >= 45:
-        # A frase que explicava isto saiu a pedido. Quem carrega a informação
-        # agora é a NOTA: o veto entra nela e ela cai na banda do vermelho.
-        # Sem isto ficavam dois blocos verdes de 94 debaixo de um cartão
-        # vermelho com uma nota alta, que era a contradição de origem.
-        erro('o dia está chumbado e a tira mostra %s, fora da banda do vermelho' % d['notaTira'])
-    elif d['resposta'].strip():
-        erro('voltou a haver texto por cima dos blocos: %r' % d['resposta'])
-    else:
-        print('  dia chumbado  ✓ a tira mostra %s, dentro do vermelho, com as partes a 94'
-              % d['notaTira'])
-finally: c.fechar()
-
-print('\n== 6c-ter. o tema escuro ==')
-# O medidor corria só em tema claro, e por isso nunca soube que o atalho
-# «Saltar para o resultado» estava a 2,14:1 no escuro. Um site que se pinta
-# sozinho conforme o telemóvel tem de ser medido nos dois.
-c=Chrome(porta=livre())
-try:
-    c.cmd('Emulation.setDeviceMetricsOverride', width=375, height=812, deviceScaleFactor=1, mobile=True)
-    c.cmd('Emulation.setEmulatedMedia', features=[{'name':'prefers-color-scheme','value':'dark'}])
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.6)
-    escolherPraia(c)
-    mau=[]
-    for dia in range(6):
-        c.js("document.getElementById('dia-%d').click()" % dia); time.sleep(.3)
-        mau += contraste(c)
-    # Com um bloco ABERTO: é onde os números vivem, e é a zona mais apertada do
-    # ficheiro — texto pequeno sobre o fundo pastel. Esta medição já apanhou o
-    # «já passou» a 3,96:1, que só existia no escuro e só depois das 13h.
-    c.js("var b=document.querySelector('button.bloco__cabeca'); if(b) b.click()")
-    time.sleep(.6)
-    mau += contraste(c)
-    # e com o atalho em foco, que é a única altura em que se vê
-    c.js("document.querySelector('.salta').focus()"); time.sleep(.3)
-    mau += contraste(c)
-    if mau: erro('contraste no tema escuro: %s' % sorted(set(mau))[:6])
-    else: print('  contraste     ✓ limpo no escuro, 6 dias, painel aberto e atalho em foco')
-finally: c.fechar()
-
-print('\n== 6c-bis. os números, dentro de cada parte ==')
-c=novo(375,812,True)
-try:
-    escolherPraia(c)
-    d=json.loads(c.js(r"""JSON.stringify({
-      cabs: [...document.querySelectorAll('.bloco__cabeca')].map(function(x){return {
-        tag: x.tagName.toLowerCase(), exp: x.getAttribute('aria-expanded'),
-        controla: x.getAttribute('aria-controls'), parte: x.parentNode.getAttribute('data-parte'),
-        alto: Math.round(x.getBoundingClientRect().height)};}),
-      abertos: document.querySelectorAll('.bloco__numeros:not([hidden])').length,
-      pista: document.getElementById('v-pista') ? !document.getElementById('v-pista').hidden : null,
-      fonte: (document.querySelector('.rodape__fontes')||{}).textContent || '',
-      detalheMorreu: !document.getElementById('detalhe')})"""))
-    if d['cabs'] and any(x['tag'] != 'button' for x in d['cabs']):
-        print('  · há partes sem números — a cabeça não é botão, como deve')
-    if not all(x['exp'] == 'false' for x in d['cabs'] if x['tag'] == 'button'):
-        erro('ao chegar, os blocos deviam estar todos fechados: %s' % d['cabs'])
-    if d['abertos']: erro('ao chegar há %d painéis abertos' % d['abertos'])
-    if not d['pista']: erro('sem o convite escrito, a descoberta fica só na seta')
-    if not d['detalheMorreu']: erro('o «Ver os números» ainda existe — dois sítios com os mesmos números')
-    # A área de toque: 44px é o mínimo, e a cabeça é o maior botão da página.
-    baixos = [x for x in d['cabs'] if x['tag'] == 'button' and x['alto'] < 44]
-    if baixos: erro('cabeças com menos de 44px de altura: %s' % baixos)
-    # A atribuição vivia no fim do cartão e saiu a pedido. A licença NÃO deixa
-    # de existir por isso: mudou-se para o rodapé da página, e o DWD — que a
-    # documentação marinha exige e que só vivia naquela linha — foi com ela.
-    faltam = [n for n in ('Open-Meteo', 'DWD') if n not in d['fonte']]
-    if faltam: erro('a atribuição a %s desapareceu do rodapé — é obrigação de licença' % ', '.join(faltam))
-    else: print('  atribuição    ✓ Open-Meteo e DWD no rodapé, sem carregar em nada')
-    print('  ao chegar     ✓ %d cabeças, todas fechadas, com o convite à vista' % len(d['cabs']))
-
-    # --- ABRIR
-    c.js("var b=document.querySelector('button.bloco__cabeca'); if(b) b.click()"); time.sleep(.45)
-    d=json.loads(c.js(r"""JSON.stringify({
-      exp: [...document.querySelectorAll('button.bloco__cabeca')].map(function(x){return x.getAttribute('aria-expanded');}),
-      abertos: [...document.querySelectorAll('.bloco__numeros:not([hidden])')].map(function(x){return {
-        id: x.id, papel: x.getAttribute('role'), rotulo: x.getAttribute('aria-label'),
-        live: x.getAttribute('aria-live'),
-        linhas: [...x.querySelectorAll('.nums__linha')].map(function(l){return {
-          nome: (l.querySelector('.nums__nome')||{}).textContent || '',
-          valor: (l.querySelector('.nums__valor')||{}).textContent || '',
-          palavra: (l.querySelector('.nums__palavra')||{}).textContent || '',
-          icone: !!l.querySelector('.nums__icone svg')};})};}),
-      pista: !document.getElementById('v-pista').hidden,
-      transbordo: document.documentElement.scrollWidth+'/'+innerWidth})"""))
-    if len(d['abertos']) != 1: erro('depois de carregar há %d painéis abertos' % len(d['abertos']))
-    else:
-        a = d['abertos'][0]
-        # role="group" e NÃO role="region": um region com nome é um LANDMARK, e
-        # ficavam dois marcos a entrar e a sair do rotor a cada toque.
-        if a['papel'] != 'group': erro('o painel tem role=%r — devia ser group' % a['papel'])
-        if not a['rotulo']: erro('o painel não tem aria-label')
-        # o #veredicto é aria-live="polite": sem isto, abrir despeja os cinco
-        # factores em voz alta por cima do «expandido».
-        if a['live'] != 'off': erro('o painel não tem aria-live="off" dentro da região live')
-        if len(a['linhas']) < 3: erro('só %d factores no painel' % len(a['linhas']))
-        # A LEI: nenhum número sem a sua palavra, e nenhuma linha sem ícone.
-        maus = [l for l in a['linhas'] if not l['valor'] or not l['palavra'] or not l['icone']]
-        if maus: erro('linhas sem valor, sem palavra ou sem ícone: %s' % maus[:2])
-        # Nenhum travessão: uma linha sem valor não chega a ser escrita.
-        if any('—' in l['valor'] for l in a['linhas']):
-            erro('há travessões no painel — a linha devia não ser escrita')
-        # A ordem é FIXA e é a ordem por que se pensa num dia de praia — não a
-        # do peso na nota. Se alguém a trocar por outra, isto apanha; e se
-        # renomear um factor, a linha vai para o fim em vez de desaparecer,
-        # o que faz esta asserção falhar em vez de o ecrã ficar mudo.
-        # A ÁGUA PODE FALTAR, e faltar é legítimo: numa praia de rio não existe,
-        # e quando a API marinha não responde o modelo reparte os pontos dela
-        # pelos outros de propósito. O que NÃO pode mudar é a ORDEM dos que
-        # estão lá. Isto exigia os cinco e chumbava no runner num dia em que a
-        # marinha falhou — «a ordem dos factores mudou», com a ordem intacta.
-        nomes = [l['nome'] for l in a['linhas']]
-        ESPERADA = ['Sol', 'Calor', 'Vento', 'Água do mar', 'Chuva']
-        if nomes != [x for x in ESPERADA if x in nomes]:
-            erro('a ordem dos factores mudou: %s (esperada %s)' % (nomes, ESPERADA))
-        elif 'Água do mar' not in nomes:
-            print('  · sem dados de mar hoje — a água não entra no painel, e a ordem'
-                  ' dos outros quatro está certa')
-        # E o painel não pode voltar a afirmar que a ordem é a do peso.
-        if 'mais pesa' in c.js("document.querySelector('.nums__ordem').textContent"):
-            erro('o painel diz que a ordem é a do peso, e já não é')
-        # A água é a mesma nas duas partes — é o número que a conta usou, e o
-        # avaliarDia copia-a do dia para dentro de cada parte antes de a
-        # pontuar. Aqui confirma-se que o ecrã não a reparte por engano.
-        agua = [l for l in a['linhas'] if l['nome'].startswith('Água')]
-        if agua:
-            valores = json.loads(c.js(r"""(function(){
-              var out = [];
-              document.querySelectorAll('.bloco__numeros').forEach(function (p) {
-                p.querySelectorAll('.nums__linha').forEach(function (l) {
-                  var n = l.querySelector('.nums__nome');
-                  if (n && n.textContent.indexOf('Água') === 0) {
-                    out.push(l.querySelector('.nums__valor').textContent);
-                  }});});
-              return JSON.stringify(out);})()"""))
-            if len(set(valores)) > 1:
-                erro('a água aparece diferente nas duas partes: %s' % valores)
-        print('  aberto        ✓ %d factores na ordem certa, todos com valor, palavra e ícone'
-              % len(a['linhas']))
-    if d['pista']: erro('o convite continua visível com um painel aberto')
-    if d['transbordo'].split('/')[0] != d['transbordo'].split('/')[1]:
-        erro('o painel aberto faz transbordar: %s' % d['transbordo'])
-    con=contraste(c)
-    if con: erro('contraste com o painel aberto: %s' % con)
-    else: print('  contraste     ✓ limpo com o painel aberto')
-
-    # --- SÓ UM DE CADA VEZ, e o segundo toque fecha
-    c.js("""var bs=document.querySelectorAll('button.bloco__cabeca');
-            if (bs[1]) bs[1].click();"""); time.sleep(.45)
-    n=int(c.js("document.querySelectorAll('.bloco__numeros:not([hidden])').length"))
-    if n != 1: erro('ao abrir o segundo, ficaram %d painéis abertos' % n)
-    else: print('  só um         ✓ abrir a tarde fecha a manhã')
-    c.js("""var bs=document.querySelectorAll('button.bloco__cabeca');
-            if (bs[1]) bs[1].click();"""); time.sleep(.45)
-    d=json.loads(c.js(r"""JSON.stringify({
-      abertos: document.querySelectorAll('.bloco__numeros:not([hidden])').length,
-      pista: !document.getElementById('v-pista').hidden})"""))
-    if d['abertos']: erro('o segundo toque não fechou')
-    elif not d['pista']: erro('fechou mas o convite não voltou')
-    else: print('  segundo toque ✓ fecha, e o convite volta')
-
-    # --- MUDAR DE DIA mantém aberto (quem abriu a manhã está a comparar manhãs)
-    c.js("var b=document.querySelector('button.bloco__cabeca'); if(b) b.click()"); time.sleep(.4)
-    c.js("document.getElementById('dia-2').click()"); time.sleep(.5)
-    d=json.loads(c.js(r"""JSON.stringify({
-      abertos: [...document.querySelectorAll('.bloco__numeros:not([hidden])')].map(function(x){return x.id;})})"""))
-    if d['abertos'] != ['nums-manha']:
-        erro('mudar de dia devia manter a manhã aberta, e ficou %s' % d['abertos'])
-    else: print('  mudar de dia  ✓ mantém a parte aberta')
-
-    # A MESMA PRAIA OUTRA VEZ não desfaz nada. Visto na bateria nocturna de
-    # 29 nov: com a Open-Meteo lenta, o `escolherPraia` carrega outra vez no
-    # atalho; a resposta da 1.ª volta desenhava o cartão, o teste abria a manhã,
-    # e a 2.ª resposta — da MESMA praia — fechava-a e voltava ao primeiro dia
-    # («depois de carregar há 0 painéis abertos»). Acontecia a quem toca duas
-    # vezes com a rede lenta. Prova-se que a 2.ª resposta chegou MESMO: a tira
-    # é reescrita e perde a marca que se lhe pôs — sem isso, um atalho que não
-    # fizesse nada passava aqui por bom.
-    c.js("document.getElementById('dia-0').setAttribute('data-marca', '1');"
-         "document.querySelectorAll('.atalho')[0].click()")
-    t0 = time.time()
-    while time.time() - t0 < 30:
-        r = json.loads(c.js(r"""JSON.stringify({
-          reescrita: !document.querySelector('#dia-0[data-marca]'),
-          estado: document.getElementById('procura-estado').textContent})"""))
-        if r['reescrita'] and not r['estado']: break
-        time.sleep(.25)
+    # Só o painel rola: com a roda em cima dele, e nunca a página.
+    clicar(c, '#cab-manha')
+    antes = c.js(_CAIXAS)
+    c.cmd('Input.dispatchMouseEvent', type='mouseWheel', x=200, y=700, deltaX=0, deltaY=600)
+    esperar(c, "document.getElementById('lado').scrollTop > 0", 8)
     time.sleep(.3)
-    d=json.loads(c.js(r"""JSON.stringify({
-      reescrita: !document.querySelector('#dia-0[data-marca]'),
-      abertos: [...document.querySelectorAll('.bloco__numeros:not([hidden])')].map(function(x){return x.id;}),
-      dia: (document.querySelector('.dia[aria-selected="true"]')||{}).id || ''})"""))
-    if not d['reescrita']:
-        erro('o segundo toque no atalho não voltou a desenhar o cartão — a prova não mediu nada')
-    elif d['abertos'] != ['nums-manha'] or d['dia'] != 'dia-2':
-        erro('a segunda resposta da mesma praia desfez o que estava escolhido: %s' % d)
-    else: print('  mesma praia   ✓ a 2.ª resposta refresca os números e mantém o dia e a parte')
+    b, rolou = c.js(_CAIXAS), c.js("document.getElementById('lado').scrollTop")
+    ver(rolou > 0 and b['Y'] == 0 and b['alto'] <= b['H'] and b['mapa'] == antes['mapa'], 'só o painel rola (%d px): a página e o mapa não se mexem' % rolou,
+        'a rolar o painel: painel %s px, página %s px, altura da página %s em %s, mapa %s -> %s' % (rolou, b['Y'], b['alto'], b['H'], antes['mapa'], b['mapa']))
+    fundo = c.js("(function(l){ l.scrollTop = 1e6; var r = document.querySelector('.rodape').getBoundingClientRect(); return [Math.round(r.bottom), innerHeight]; })(document.getElementById('lado'))")
+    ver(fundo[0] == fundo[1], 'e chega-se ao rodapé, que acaba no fundo do ecrã', 'no fim do painel o rodapé acaba a %s px, e o ecrã a %s' % tuple(fundo))
 
-    # CARREGAR NUMA CABEÇA NÃO MEXE O ECRÃ. Houve aqui um window.scrollBy a
-    # compensar a diferença de altura, para o bloco tocado ficar no mesmo
-    # píxel: com a manhã aberta, tocar na tarde dava scrollY −248 no telemóvel
-    # e −291 no computador, e o nome da praia saltava esses mesmos pixéis. E
-    # nem chegava ao alvo — pedia 374 px de compensação com 248 de scroll
-    # acima, ficava cortado no limite e a cabeça ainda fugia 126.
-    # Só se mede com a cabeça À VISTA: ninguém carrega no que não vê, e com ela
-    # acima do topo é a ancoragem do próprio Chrome que decide, não este código.
-    antes = len(falhas)
-    for aberto in (None, 'manha', 'tarde'):
-        for qual in ('manha', 'tarde'):
-            c.js("""(function(){var b=document.querySelector('.bloco__cabeca[aria-expanded="true"]');
-                 if(b) b.click();})()"""); time.sleep(.35)
-            if aberto:
-                c.js("document.getElementById('cab-%s').click()" % aberto); time.sleep(.45)
-            c.js("document.getElementById('cab-%s').scrollIntoView({block:'center'})" % qual)
-            time.sleep(.45)
-            m=json.loads(c.js("""JSON.stringify({y:Math.round(scrollY),
-              cab:Math.round(document.getElementById('cab-%s').getBoundingClientRect().top)})""" % qual))
-            if m['cab'] < 0: continue          # fora do ecrã: não é uma acção possível
-            c.js("document.getElementById('cab-%s').click()" % qual); time.sleep(.7)
-            n=json.loads(c.js("""JSON.stringify({y:Math.round(scrollY),
-              cab:Math.round(document.getElementById('cab-%s').getBoundingClientRect().top)})""" % qual))
-            if n['y'] != m['y']:
-                erro('carregar na %s (com %s aberta) mexeu o ecrã: scrollY %+d'
-                     % (qual, aberto or 'nenhuma', n['y']-m['y']))
-            elif aberto in (None, qual) and n['cab'] != m['cab']:
-                erro('carregar na %s fez a própria cabeça fugir %+d px'
-                     % (qual, n['cab']-m['cab']))
-    if len(falhas) == antes:
-        print('  sem salto     ✓ carregar numa cabeça não mexe o ecrã')
+    # O ✕ devolve a lista, com o foco na praia de onde se veio.
+    clicar(c, '#v-fechar')
+    esperar(c, _LISTA + '.length', 5)
+    d = ler(c)
+    ver(not d['aberto'] and d['caminho'] == '/' and not d['guardada'] and c.js(_CAIXAS)['melhores'] and not etiqueta(c),
+        'o ✕ devolve a lista, o endereço / e tira o nome do mapa', 'depois do ✕: %s, etiqueta %s' % (d, etiqueta(c)))
+    ver(c.js("document.activeElement.dataset.i") == str(segunda['i']), 'com o foco na praia de onde se veio',
+        'depois do ✕ o foco ficou em %s' % foco(c))
+    # Vinda da procura, a praia não está na lista: o foco vai para a primeira.
+    longe = next(p for p in PRAIAS if p['m'] and (nota(f, p['id']) or 99) < 45 and p['r'] == 'Norte' and len([1 for q in PRAIAS if q['n'] == p['n']]) == 1)
+    escolher(c, longe['id'])
+    mapa_parado(c)
+    clicar(c, '#v-fechar')
+    esperar(c, _LISTA + '.length', 5)
+    ver(c.js("!!document.activeElement.closest('#melhores') || document.activeElement.id === 'principal'"),
+        'e, se ela não está na lista, o foco fica na lista à mesma', 'fechar a %s deixou o foco em %s' % (longe['n'], foco(c)))
+    fechar(c)
 
-    # QUAL DAS MÉTRICAS NÃO ESTÁ BOA. Um triângulo ao lado do nome, nas linhas
-    # cujo valor é mau — e mais nada: não há frase, foi tirada a pedido.
-    # O corte é o MESMO 0,40 com que o modelo despromove um dia de verde para
-    # amarelo, e daí sai a garantia de que num bloco VERDE não há marca nenhuma.
-    # A ÁGUA entra aqui, ao contrário do factor limitante do modelo: a marca é
-    # sobre o número daquela linha, não sobre o dia.
-    antes = len(falhas)
-    vistos = {'verde': 0, 'amarelo': 0, 'vermelho': 0}
-    marcados = {'verde': 0, 'amarelo': 0, 'vermelho': 0}
-    for dia in range(6):
-        c.js("document.getElementById('dia-%d').click()" % dia); time.sleep(.35)
-        doDia = {}
-        for parte in ('manha', 'tarde'):
-            c.js("""(function(){var b=document.getElementById('cab-%s');
-                 if(b && b.getAttribute('aria-expanded')!=='true') b.click();})()""" % parte)
-            time.sleep(.3)
-            d=json.loads(c.js(r"""JSON.stringify((function(){
-              var pn = document.querySelector('.bloco__numeros:not([hidden])');
-              if (!pn) return null;
-              var cor = [...pn.parentNode.classList]
-                .map(function(k){return (k.match(/^parte--(verde|amarelo|vermelho)$/)||[])[1];})
-                .filter(Boolean)[0] || '';
-              return { cor: cor,
-                /* OS MILÍMETROS QUE A LINHA MOSTRA. Aqui estava a ler-se a
-                   prosa do veto («O dia está chumbado: chuva a sério») de
-                   #v-resposta e de .bloco__razao — e as duas desapareceram do
-                   ecrã: a frase foi removida a pedido, e a .bloco__razao só se
-                   escreve quando a parte fica SEM nota, o que já não acontece
-                   a nenhuma. A excepção passou a ler string vazia, ou seja
-                   deixou de perdoar seja o que for, e este teste falhou a
-                   apontar para o sítio errado. Lê-se o número, não a frase. */
-                chuva: (function(){
-                  var l = [...pn.querySelectorAll('.nums__linha')].filter(function(x){
-                    var n = x.querySelector('.nums__nome');
-                    return n && [...n.childNodes].filter(function(k){return k.nodeType===3;})
-                      .map(function(k){return k.textContent;}).join('').trim() === 'Chuva';})[0];
-                  if (!l) return null;
-                  var t = l.textContent || '';
-                  var mm = t.match(/([\d,.]+)\s*mm/);
-                  var pc = ((l.querySelector('.nums__valor')||{}).textContent||'').match(/([\d,.]+)\s*%/);
-                  var prob = pc ? parseFloat(pc[1].replace(',', '.')) : null;
-                  /* A PERGUNTA AO PRÓPRIO MODELO, em vez de repetir aqui a
-                     tabela dele. A chuva pontua-se pela PROBABILIDADE, e uma
-                     tarde com 0,1 mm e 35 % tem rácio 0,375 — abaixo do corte
-                     de 0,40, portanto marca-se sozinha e a marca é legítima.
-                     Adivinhar isso pelos milímetros deu falso positivo. */
-                  var racio = (prob != null && window.Modelo)
-                    ? Modelo._pontos.chuva(prob) / Modelo.PESOS.chuva : null;
-                  return { mm: mm ? parseFloat(mm[1].replace(',', '.')) : 0,
-                           prob: prob, racio: racio,
-                           propria: (mm && parseFloat(mm[1].replace(',', '.')) >= 0.5)
-                                    || (racio != null && racio < 0.40) };})(),
-                marcas: pn.querySelectorAll('.nums__mau').length,
-                quais: [...pn.querySelectorAll('.nums__linha')].filter(function(l){
-                  return l.querySelector('.nums__mau');})
-                  /* só o texto PRÓPRIO do nome: o `.visually-hidden` da marca
-                     vive lá dentro e vinha colado («Água do mar, ponto fraco»). */
-                  .map(function(l){var n=l.querySelector('.nums__nome');
-                    return [...n.childNodes].filter(function(k){return k.nodeType===3;})
-                      .map(function(k){return k.textContent;}).join('').trim();}),
-                semSvg: [...pn.querySelectorAll('.nums__mau')].filter(function(x){return !x.querySelector('svg');}).length,
-                semTexto: [...pn.querySelectorAll('.nums__linha')].filter(function(l){
-                  return l.querySelector('.nums__mau') && !l.querySelector('.visually-hidden');}).length,
-                foraDaLinha: pn.querySelectorAll('.nums__mau').length
-                  - pn.querySelectorAll('.nums__linha .nums__mau').length };})())"""))
-            if not d or not d['cor']: continue
-            doDia[parte] = d
-            vistos[d['cor']] += 1
-            if d['marcas']:
-                marcados[d['cor']] += 1
-                # NUM DIA VERDE só a ÁGUA pode ser marcada. Os outros quatro
-                # factores são os mesmos com que o modelo despromove um dia de
-                # verde para amarelo: se um deles estivesse abaixo de 0,40, o
-                # dia não era verde. A água está de fora desse cálculo de
-                # propósito — «o mar gelado impede o banho, não impede o dia de
-                # praia» — e por isso PODE aparecer fria num dia bom. É a única
-                # excepção, e tem de continuar a ser a única.
-                if d['cor'] == 'verde':
-                    # Duas excepções, e só duas. A ÁGUA, porque está fora do
-                    # cálculo que decide o verde. E a CHUVA COM MILÍMETROS: as
-                    # duas vias que a marcam num bloco verde exigem ambas água
-                    # a cair — a regra dos 0,5 mm (app.js: `mm >= FRACO_MM`) e
-                    # o veto do dia herdado pela parte, que app.js:1113 só deixa
-                    # passar se `p.d.mm > 0`. Logo `mm > 0` é a condição mais
-                    # apertada que se mede SÓ pelo ecrã, e cobre as duas.
-                    #
-                    # O que isto apanha: um triângulo na chuva sem chuva
-                    # nenhuma. O que NÃO apanha: 0,1 mm sem veto — para separar
-                    # esse caso era preciso pôr os vetos no DOM, e não vale um
-                    # atributo novo em produção só para o teste ler.
-                    #
-                    # Tudo o resto continua impossível: se um dos outros
-                    # factores estivesse abaixo de 0,40, o bloco não era verde.
-                    perm = {'Água do mar'}
-                    ch = d.get('chuva') or {}
-                    if (ch.get('mm') or 0) > 0 or ch.get('propria'): perm.add('Chuva')
-                    fora = [x for x in d['quais'] if x not in perm]
-                    if fora:
-                        erro('bloco VERDE com triângulo em %s — só a água, ou a chuva com '
-                             'milímetros ou rácio mau (a linha mostra %s)' % (fora, ch))
-                # A LEI DO CARTÃO vale para a marca: um símbolo sozinho não diz
-                # nada a quem ouve. E um triângulo sem SVG é um espaço vazio.
-                if d['semSvg']: erro('%d marcas sem desenho nenhum lá dentro' % d['semSvg'])
-                if d['semTexto']: erro('%d linhas com triângulo e sem texto para quem ouve' % d['semTexto'])
-                if d['foraDaLinha']: erro('%d marcas fora de uma linha de factor' % d['foraDaLinha'])
 
-        # A MESMA CHUVA NÃO SE ACUSA DUAS VEZES. O veto de chuva é do DIA, e o
-        # ecrã fá-lo descer às partes — mas se UMA delas já tem chuva que
-        # chegue para se marcar sozinha (>= 0,5 mm), a outra não tem de o levar
-        # também. Foi assim que uma tarde VERDE, com 0,1 mm ao todo, apareceu
-        # com triângulo na Chuva ao lado de uma manhã vetada: a penalização do
-        # dia contada a dobrar, a mesma que estragava a nota.
-        #
-        # Nos dois blocos abaixo de 0,5 mm a marca desce e fica bem: aí a chuva
-        # só existe somada ao longo do dia, e tem de aparecer algures.
-        if len(doDia) == 2:
-            for q, outro in (('manha', 'tarde'), ('tarde', 'manha')):
-                eu, ele = doDia[q], doDia[outro]
-                if 'Chuva' not in eu['quais']: continue
-                meu, dele = eu.get('chuva') or {}, ele.get('chuva') or {}
-                # Marca por MÉRITO PRÓPRIO — milímetros que cheguem, ou rácio
-                # abaixo do corte — não é herança e não se questiona. Esta
-                # linha faltava e a guarda acusou uma tarde com 35 % de
-                # probabilidade, cujo rácio é 0,375 e se marca sozinha.
-                if meu.get('propria'): continue
-                if dele.get('propria'):
-                    erro('dia %d: %s tem triângulo na Chuva sem o merecer (%s), e %s já '
-                         'carrega a marca (%s) — o veto do dia está a ser acusado nas duas partes'
-                         % (dia, q, meu, outro, dele))
-    if len(falhas) == antes:
-        print('  valor mau     ✓ %d blocos: %d de %d verdes (só água), %d de %d amarelos, %d de %d vermelhos'
-              % (sum(vistos.values()), marcados['verde'], vistos['verde'],
-                 marcados['amarelo'], vistos['amarelo'], marcados['vermelho'], vistos['vermelho']))
-    c.js("""(function(){var b=document.querySelector('.bloco__cabeca[aria-expanded="true"]');
-         if(b) b.click();})()"""); time.sleep(.3)
-    c.js("""(function(){var b=document.querySelector('.bloco__cabeca[aria-expanded="true"]');
-         if(b) b.click();})()"""); time.sleep(.3)
-finally: c.fechar()
+# O TELEMÓVEL: uma vista de cada vez, e os botões do browser andam por elas.
+@seccao('1d', 'o telemóvel: Início, Mapa, Voltar e Avançar')
+def _():
+    f = notas()
+    c = novo(390, 844, webgl=True)
 
-print('\n== 6d-bis. o veto marca a sua própria linha ==')
-# O DEFEITO REPORTADO: o cartão dizia «O dia está chumbado: chuva a sério» e a
-# linha da Chuva ficava LIMPA. A chuva pontua-se pela PROBABILIDADE e o veto
-# dispara pelos MILÍMETROS — 17 % de hipótese dá rácio 0,76, muito acima do
-# corte de 0,40, enquanto 2 mm acumulados chumbam o dia. Os milímetros nunca
-# entram na nota, portanto o rácio nunca os podia ver.
-# E o contrário também tem de valer: se a chuva toda cair de manhã, uma tarde
-# com 0 mm não pode levar triângulo por cima de «Sem chuva à vista».
-def _chuva(mm):
-    E = """
-    (function(){var t=setInterval(function(){ if(!window.Modelo||!window.Modelo.avaliarDia) return;
-      clearInterval(t); var o=window.Modelo.avaliarDia, primeiro=null;
-      /* PELO DIA, e não pela primeira chamada de sempre. Estava `n++===0`, e
-         a bateria passou a tentar outra vez quando a previsão falha: a
-         primeira tentativa gastava o enxerto numa renderização que nunca
-         chegou ao ecrã, e a segunda vinha limpa. O runner dizia «o enxerto do
-         veto não pegou (nota='46' cor='amarelo')» — uma secção inteira sem
-         medir, por causa de um contador. O dia é estável entre tentativas. */
-      window.Modelo.avaliarDia=function(){var r=o.apply(this,arguments);
-        if(primeiro===null) primeiro=arguments[3];
-        if(arguments[3]===primeiro&&r&&r.v){ r.v.nota=20; r.v.cor='vermelho'; r.v.vetos=['chuva a sério'];
-          if(r.partes&&r.partes[0]&&r.partes[0].d){
-            r.partes[0].d.mm = %s;
-            /* a PROBABILIDADE baixa: num dia de chuva o rácio do factor já é
-               mau por si e marcava a linha pelo caminho certo, sem o ensaio
-               dos milímetros chegar a dizer nada. */
-            r.partes[0].d.chuva = 5;
-            if(r.partes[0].v&&r.partes[0].v.factores)
-              r.partes[0].v.factores.forEach(function(f){
-                if(f.id==='chuva'){ f.valor=5; f.pontos=f.peso; }});
-            r.partes.forEach(function(x){ if(x.v){ x.v.vetos=[];
-              if(x.v.nota==null) x.v.nota=70; } });
-          } }
-        return r;};},5);})();
-    """ % mm
-    c=Chrome(porta=livre())
-    try:
-        c.cmd('Emulation.setDeviceMetricsOverride',width=375,height=812,deviceScaleFactor=1,mobile=True)
-        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=E)
-        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.6)
-        escolherPraia(c)
-        c.js("""(function(){var b=document.getElementById('cab-manha');
-             if(b && b.getAttribute('aria-expanded')!=='true') b.click();})()"""); time.sleep(.5)
-        return json.loads(c.js(r"""JSON.stringify((function(){
-          var pn=document.querySelector('.bloco__numeros:not([hidden])');
-          if(!pn) return null;
-          var l=[...pn.querySelectorAll('.nums__linha')].find(function(x){
-            var n=x.querySelector('.nums__nome');
-            return [...n.childNodes].filter(function(k){return k.nodeType===3;})
-                    .map(function(k){return k.textContent;}).join('').trim()==='Chuva';});
-          /* O SINAL DE QUE O ENXERTO PEGOU sai do que o enxerto ESCREVE, e não
-             de uma frase do ecrã. Estava a ler-se `#v-resposta`, que o app.js
-             esvazia sempre desde que a linha por cima dos blocos saiu a pedido:
-             `'chumbado' in ''` é sempre falso, portanto o portão lá em baixo
-             nunca abria e as três asserções desta secção — escritas para um
-             defeito concreto que foi reportado — NUNCA correram. A corrida
-             imprimia «o enxerto não pegou», e ninguém reparou.
-             O enxerto põe a nota do primeiro dia a 20 e a cor a vermelho: é
-             isso que se confirma. */
-          var d0 = document.querySelector('.dia');
-          return { nota: d0 ? (d0.querySelector('.dia__nota')||{}).textContent : '',
-                   cor: d0 ? ([...d0.classList].map(function(k){
-                          return (k.match(/^dia--(\w+)$/)||[])[1];}).filter(Boolean)[0]||'') : '',
-                   marcada: !!(l && l.querySelector('.nums__mau')),
-                   palavra: l ? (l.querySelector('.nums__palavra')||{}).innerText : '' };})())"""))
-    finally: c.fechar()
+    def onde(oque, caminho, vista, titulo):
+        """O endereço, a vista, o título e o que está no ecrã, de uma vez."""
+        esperar(c, "location.pathname === %s && document.body.dataset.vista === %s" % (json.dumps(caminho), json.dumps(vista)), 5)
+        time.sleep(.1)
+        d, b = ler(c), c.js(_CAIXAS)
+        cur = c.js("[].slice.call(document.querySelectorAll('.capsula__um')).map(function(a){ return a.dataset.vista + ':' + a.getAttribute('aria-current'); })")
+        certo = ['inicio:%s' % ('page' if vista == 'inicio' else None), 'mapa:%s' % ('page' if vista == 'mapa' else None)]
+        enche = b['mapa'] and b['mapa']['l'] == 390 and b['mapa']['a'] == 844
+        so = (enche and not b['topo'] and not b['rodape'] and not b['resultado'] and b['procura'] and b['dias']) if vista == 'mapa' else (not b['mapa'] and b['topo'] and b['rodape'])
+        return ver(d['caminho'] == caminho and d['vista'] == vista and d['titulo'] == titulo and [str(x).replace('null', 'None') for x in cur] == certo and so and b['capsula'],
+                   '%s: %s, vista %s, «%s»' % (oque, caminho, vista, titulo),
+                   '%s devia dar %s, vista %s, «%s», e deu %s, %s, «%s»; cápsula %s; à vista %s'
+                   % (oque, caminho, vista, titulo, d['caminho'], d['vista'], d['titulo'], cur, {k: v for k, v in b.items() if v}))
+    INICIO, MAPA = 'Vale a pena ir à praia hoje? — Praiómetro', titulo_gerado('/mapa/')
+    onde('a primeira visita', '/', 'inicio', INICIO)
+    r = c.js(r"""(function(){ var r = document.querySelector('#retrato'), S = function(s){ return r.querySelectorAll(s).length; }, b = r.getBoundingClientRect();
+      return {terra: S('.retrato__terra svg path'), ilhas: S('.retrato__ilhas svg path'), notas: [].map.call(r.querySelectorAll('.retrato__terra .pas text'), function(t){ return +t.textContent; }),
+              alto: Math.round(b.height), l: Math.round(b.width), href: r.getAttribute('href'), nome: r.getAttribute('aria-label')}; })()""")
+    todas = {nota(f, p['id']) for p in PRAIAS if p['m']}
+    ver(r['terra'] == 1 and r['ilhas'] == 2 and len(r['notas']) >= 8 and set(r['notas']) <= todas and r['alto'] >= 300 and r['href'] == '/mapa/' and r['nome'],
+        'com Portugal desenhado e %d notas no lugar delas' % len(r['notas']), 'o desenho de Portugal: %s' % r)
+    painel = "(function(){ var i = document.querySelector('#dias [aria-selected=true]').getAttribute('aria-controls'), p = document.getElementById(i); return [i, !!p && !!p.getClientRects().length]; })()"
+    a = c.js(painel)
+    clicar(c, '#retrato')
+    onde('tocar no desenho', '/mapa/', 'mapa', MAPA)
+    b = c.js(painel)
+    ver(a[1] and b[1], 'os dias dizem ao leitor de ecrã o que mudam (#%s, #%s)' % (a[0], b[0]), 'os dias apontam (aria-controls) para #%s na primeira visita e para #%s no Mapa, e no telemóvel %s' % (a[0], b[0],
+        'nenhum está à vista' if not a[1] and not b[1] else 'um deles não está à vista'))
+    mapa_pronto(c)
+    c.js('history.back()')
+    onde('Voltar', '/', 'inicio', INICIO)
+    c.js('history.forward()')
+    onde('Avançar', '/mapa/', 'mapa', MAPA)
 
-antes = len(falhas)
-com = _chuva('1.8')
-sem = _chuva('0')
-if not com or com.get('nota') != '20' or com.get('cor') != 'vermelho':
-    # Sem cartão nenhum no ecrã não houve enxerto para pegar: isso é a previsão
-    # que não chegou, e já foi contado como «não medido» pelo escolherPraia.
-    (semMedida if not com or not com.get('cor') else erro)(
-        'o enxerto do veto não pegou (nota=%r cor=%r) — as três asserções desta '
-        'secção não chegaram a correr, e é isso que ela existe para medir'
-        % (com and com.get('nota'), com and com.get('cor')))
-else:
-    if not com['marcada']:
-        erro('o dia está chumbado por chuva, a manhã tem 1,8 mm e a linha da Chuva não leva marca')
-    if 'Sem chuva à vista' in (com['palavra'] or ''):
-        erro('a linha diz «Sem chuva à vista» com milímetros previstos: %r' % com['palavra'])
-    if sem and sem['marcada']:
-        erro('a manhã não deu chuva nenhuma e leva marca à mesma')
-    if len(falhas) == antes:
-        print('  com chuva     ✓ %r' % (com['palavra'] or '').replace('\n', ' ')[:52])
-        print('  sem chuva     ✓ a parte seca não leva marca por chuva que caiu noutra')
+    # Procurar no Mapa leva o mapa à praia e escreve-lhe o nome; tocar no nome abre-a.
+    mapa_pronto(c)
+    escrever(c, PORID[FURADOURO]['n'])
+    clicar(c, '#sugestoes [data-i="%d"]' % PORID[FURADOURO]['i'])
+    esperar(c, "!!document.querySelector('#mapa .etiqueta')", 5)
+    mapa_parado(c)
+    e = etiqueta(c)
+    ver(e and e['nome'] == 'Praia do Furadouro' and e['nota'] == nota(f, FURADOURO) and ler(c)['caminho'] == '/mapa/',
+        'procurar no Mapa escreve lá «%s» e fica no Mapa' % (e or {}).get('lido'), 'procurar no Mapa deu a etiqueta %s em %s' % (e, ler(c)['caminho']))
+    ver([x['nota'] for x in ler(c)['dias']] == [nota(f, FURADOURO, k) for k in range(6)], 'e os dias passam a ser os dela', 'os dias dizem %s' % ler(c)['dias'])
+    clicar(c, '#mapa .etiqueta')
+    cartao(c, FURADOURO)
+    slug = '/%s/' % ID_SLUG[FURADOURO]
+    onde('tocar no nome', slug, 'inicio', titulo_gerado(slug))
+    c.js('history.back()')
+    onde('Voltar', '/mapa/', 'mapa', MAPA)
+    c.js('history.back()')
+    onde('Voltar outra vez', '/', 'inicio', INICIO)
 
-# E SEM VETO NENHUM, só milímetros. A chuva pontua-se pela probabilidade, e 12%
-# de hipótese dá rácio alto — mas «0,8 mm ao todo» é água a cair em cima de
-# quem lá está. O limiar de 0,5 mm é medido, não é gosto: em 16 128 partes-dia
-# (previsão arquivada contra o ERA5), abaixo de 0,3 mm previstos só 24% acabam
-# com chuva a sério, e a partir de 0,5 são 75%.
-def _mm(mm):
-    E = """
-    (function(){var t=setInterval(function(){ if(!window.Modelo||!window.Modelo.avaliarDia) return;
-      clearInterval(t); var o=window.Modelo.avaliarDia, primeiro=null;
-      /* PELO DIA, como no _chuva lá em cima, e não pela primeira chamada de
-         sempre. Estava `n++===0`: quando o escolherPraia carrega outra vez no
-         atalho (a previsão chegou tarde à primeira), o cartão desenha-se de
-         novo, o modelo corre outra vez, e o segundo desenho saía LIMPO — com a
-         probabilidade verdadeira no ecrã. Num dia seco isso era «0,8 mm e a
-         chuva não leva marca»: chumbou assim a 1, 5 e 6 nov 2026, sem defeito
-         nenhum no site. */
-      window.Modelo.avaliarDia=function(){var r=o.apply(this,arguments);
-        if(primeiro===null) primeiro=arguments[3];
-        if(arguments[3]===primeiro&&r&&r.partes&&r.partes[0]&&r.partes[0].d){
-          window.__mmEnxertado=true;
-          r.partes[0].d.mm=%s;
-          /* e a PROBABILIDADE baixa: num dia de chuva o rácio do factor já é
-             mau por si e marcava a linha pelo caminho certo, sem o ensaio dos
-             milímetros chegar a dizer nada. */
-          r.partes[0].d.chuva=5;
-          if(r.partes[0].v&&r.partes[0].v.factores)
-            r.partes[0].v.factores.forEach(function(f){
-              if(f.id==='chuva'){ f.valor=5; f.pontos=f.peso; }});
-          /* LIMPAM-SE os vetos verdadeiros: o que está em ensaio são os
-             MILÍMETROS sozinhos. Num dia de chuva a sério o veto do dia marca
-             a linha por si, e a guarda chumbava sem haver defeito nenhum. */
-          r.v.vetos=[]; r.v.perigos=[]; r.v.perigo=false;
-          if(r.v.nota==null) r.v.nota=70;
-          r.partes.forEach(function(x){ if(x.v){ x.v.vetos=[];
-            if(x.v.nota==null) x.v.nota=70; } });
-        }
-        return r;};},5);})();
-    """ % mm
-    c=Chrome(porta=livre())
-    try:
-        c.cmd('Emulation.setDeviceMetricsOverride',width=375,height=812,deviceScaleFactor=1,mobile=True)
-        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=E)
-        c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.6)
-        escolherPraia(c)
-        c.js("""(function(){var b=document.getElementById('cab-manha');
-             if(b && b.getAttribute('aria-expanded')!=='true') b.click();})()"""); time.sleep(.5)
-        return json.loads(c.js(r"""JSON.stringify((function(){
-          var pn=document.querySelector('.bloco__numeros:not([hidden])');
-          if(!pn) return null;
-          var l=[...pn.querySelectorAll('.nums__linha')].find(function(x){
-            var n=x.querySelector('.nums__nome');
-            return [...n.childNodes].filter(function(k){return k.nodeType===3;})
-                    .map(function(k){return k.textContent;}).join('').trim()==='Chuva';});
-          /* A PROBABILIDADE E O RÁCIO, para se saber POR QUE VIA a linha foi
-             marcada. O enxerto baixa a probabilidade e põe os pontos no
-             máximo, mas se a parte vier sem `factores` — acontece quando o
-             modelo não pontuou aquela metade do dia — a baixa não pega e a
-             linha marca-se pelo rácio verdadeiro. O teste chumbava a acusar
-             o limiar dos milímetros de um defeito que não era dele: aqui
-             passa, no runner (que apanhou um dia de mais chuva) não.
-             Pergunta-se ao próprio modelo, como nas outras guardas. */
-          var pc = ((l&&l.querySelector('.nums__valor')||{}).textContent||'').match(/([\d,.]+)\s*%/);
-          var prob = pc ? parseFloat(pc[1].replace(',', '.')) : null;
-          return { marcada: !!(l&&l.querySelector('.nums__mau')),
-                   /* O ENXERTO PEGOU? Sem isto esta guarda é cega: quando o
-                      primeiro `avaliarDia` vem sem `partes[0].d` — acontece
-                      quando o modelo não pontuou aquela metade do dia — os
-                      milímetros nunca chegam a ser postos, a linha da chuva
-                      não se marca (e bem: não há chuva nenhuma) e a guarda
-                      lia isso como «o limiar de 0,5 mm está partido».
-                      Chumbou assim três noites seguidas (2, 3 e 4 de Setembro
-                      de 2026) sem haver defeito nenhum no site. */
-                   enxertado: !!window.__mmEnxertado,
-                   /* E O DIA ABERTO TEM DE SER O PRIMEIRO.
-                      A bandeira diz que o enxerto agiu, não que agiu no que
-                      está no ecrã: o embrulho actua na PRIMEIRA chamada a
-                      `avaliarDia` e mais nenhuma, e o modelo corre uma vez por
-                      cada um dos seis dias da tira. A primeira é a de hoje,
-                      que é o dia que abre seleccionado — mas se alguém mudar a
-                      ordem, ou o dia que abre, a guarda passava a ler um
-                      cartão e a falar de outro.
-                      (Tentei primeiro exigir «o modelo correu UMA vez». Está
-                      errado e dava «não medido» todos os dias: correm seis,
-                      uma por dia, e sempre correram.) */
-                   diaAberto: [].indexOf.call(document.querySelectorAll('.dia'),
-                     document.querySelector('.dia[aria-selected="true"]')),
-                   prob: prob,
-                   racio: (prob != null && window.Modelo)
-                     ? Modelo._pontos.chuva(prob) / Modelo.PESOS.chuva : null,
-                   vetado: (document.getElementById('v-resposta').textContent||'').indexOf('chumbado')>=0 };})())"""))
-    finally: c.fechar()
+    # A cápsula, e quem volta: vê a última praia, sem uma entrada a mais no histórico.
+    c.js('history.go(2)')
+    cartao(c, FURADOURO)
+    clicar(c, '.capsula__um[data-vista="mapa"]')
+    onde('a cápsula, Mapa', '/mapa/', 'mapa', MAPA)
+    clicar(c, '.capsula__um[data-vista="inicio"]')
+    onde('a cápsula, Início', slug, 'inicio', titulo_gerado(slug))
+    ir(c, '/')
+    n = c.js('history.length')
+    d = cartao(c, FURADOURO)
+    ver(d['praia'] == 'Praia do Furadouro' and d['caminho'] == slug and c.js('history.length') == n and not c.js(_CAIXAS)['retrato'],
+        'quem volta vê a última praia', 'quem volta vê %s em %s' % (d['praia'], d['caminho']))
+    fechar(c)
+    # O endereço do mapa aberto de fresco, nas duas larguras.
+    c = novo(390, 844, pagina='/mapa/', webgl=True)
+    onde('abrir /mapa/', '/mapa/', 'mapa', MAPA)
+    mapa_pronto(c)
+    fechar(c)
+    c = novo(1280, 900, pagina='/mapa/')
+    b = c.js(_CAIXAS)
+    ver(b['lado'] and b['mapa'] and b['topo'] and b['procura'] and ler(c)['titulo'] == MAPA, 'no computador, /mapa/ mostra o painel e o mapa',
+        '/mapa/ no computador: %s' % b)
 
-antes = len(falhas)
-baixo, alto = _mm('0.3'), _mm('0.8')
-if baixo is None or alto is None or baixo.get('vetado') or alto.get('vetado'):
-    print('  · o enxerto não pegou — o limiar dos milímetros fica por medir')
-elif not baixo.get('enxertado') or not alto.get('enxertado'):
-    semMedida('os milímetros de chuva não chegaram a ser enxertados '
-              '(a parte da manhã veio sem dados) — o limiar fica por medir hoje')
-elif baixo.get('diaAberto') != 0 or alto.get('diaAberto') != 0:
-    semMedida('o dia aberto é o %s/%s e o enxerto só agiu no primeiro — '
-              'o que está no ecrã não é o que foi enxertado'
-              % (baixo.get('diaAberto'), alto.get('diaAberto')))
-elif any(x.get('prob') is None or abs(x['prob'] - 5) > 0.5 for x in (baixo, alto)):
-    # O ECRÃ TEM DE MOSTRAR O ENXERTO, e é a única prova de que mostra. A
-    # bandeira diz que o enxerto correu; não diz que foi o desenho dele que
-    # ficou no ecrã. Faltava esta, e a 1, 5 e 6 nov a linha dizia a
-    # probabilidade VERDADEIRA (0 %, 32 %) — o cartão tinha sido desenhado
-    # outra vez sem enxerto. Num dia seco isso chumbava o limiar; num dia de
-    # chuva dava-lhe um ✓ que era da chuva verdadeira, e não dos 0,8 mm.
-    semMedida('o ecrã não mostra o enxerto: a linha da chuva diz %s %% / %s %% e o '
-              'enxerto pôs 5 %% — o limiar dos milímetros fica por medir hoje'
-              % (baixo.get('prob'), alto.get('prob')))
-else:
-    medido03 = True
-    if baixo['marcada'] and (baixo.get('racio') is None or baixo['racio'] < 0.40):
-        semMedida('a 0,3 mm a linha da chuva marca-se pelo RÁCIO (%s %% de '
-                  'probabilidade, rácio %.2f) — o limiar dos milímetros fica por '
-                  'medir hoje' % (baixo.get('prob'), baixo.get('racio') or 0))
-        medido03 = False
-    elif baixo['marcada']:
-        erro('0,3 mm previstos e a chuva já leva marca — o limiar medido é 0,5 '
-             '(probabilidade %s %%, rácio %.2f, portanto não foi por aí)'
-             % (baixo.get('prob'), baixo.get('racio') or 0))
-    if not alto['marcada']:
-        erro('0,8 mm previstos e a chuva não leva marca — chove mesmo em 64%% dos '
-             'casos (probabilidade %s %%, rácio %.2f)'
-             % (alto.get('prob'), alto.get('racio') or 0))
-    if len(falhas) == antes:
-        # Só se diz o que se mediu: com o 0,3 por medir, o ✓ é só do 0,8.
-        print('  0,5 mm        ✓ %s0,8 mm marca, sem veto nenhum'
-              % ('0,3 mm não marca, ' if medido03 else ''))
 
-print('\n== 6g. a maré ==')
-# SÓ HORAS, e é uma decisão medida: os metros desta fonte não se podem mostrar
-# (o zero dela é o geóide, e o Zero Hidrográfico das tabelas portuguesas está
-# ~2,6 m abaixo — o IH só o publica para uns 16 portos e o site tem 995
-# praias), e a amplitude é 99,6 % do DIA e 0,3 % da PRAIA: seria o mesmo número
-# em todas. A hora não — espalha-se 39 min de norte a sul.
-c=novo(390,900,True)
-try:
-    escolherPraia(c)
-    antes=len(falhas)
-    vistos, comMare = 0, 0
-    for dia in range(6):
-        c.js("document.getElementById('dia-%d').click()" % dia); time.sleep(.4)
-        d=json.loads(c.js(r"""JSON.stringify({
-          visivel: !document.getElementById('v-mare').hidden,
-          texto: document.getElementById('v-mare-txt').textContent,
-          nota: (document.querySelector('.mare__nota')||{}).innerText || '',
-          pontos: document.querySelectorAll('#v-mare-svg .mare__ponto').length,
-          horas: document.querySelectorAll('#v-mare-svg .mare__hora').length,
-          curva: ((document.querySelector('#v-mare-svg .mare__linha')||{}).getAttribute
-                  ? document.querySelector('#v-mare-svg .mare__linha').getAttribute('d') : ''),
-          rotulo: document.getElementById('v-mare-svg').getAttribute('aria-labelledby'),
-          svgL: (function(){var v=document.getElementById('v-mare-svg').getAttribute('viewBox');
-                 return +v.split(' ')[2] - 28;})(),
-          janelas: [...document.querySelectorAll('#v-mare-svg .mare__janela')].map(function(r){
-            return [+r.getAttribute('x'), +r.getAttribute('x') + +r.getAttribute('width')];})})"""))
-        vistos += 1
-        if not d['visivel']:
-            if d['texto'].strip(): erro('a maré está escondida mas tem texto: %r' % d['texto'])
+# OS DIAS: um seletor só, que manda no cartão, nas listas e no mapa.
+_SEMANA = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
+
+
+@seccao('1e', 'os seis dias')
+def _():
+    f = notas()
+    c = novo(1280, 900, webgl=True)
+    esperar(c, _LISTA + '.length')
+    nomes = ['Hoje', 'Amanhã'] + [_SEMANA[(datetime.strptime(HOJE, '%Y-%m-%d') + timedelta(days=k)).weekday()] for k in range(2, 6)]
+    t = c.js(r"""(function(){ var l = document.querySelectorAll('[role=tablist]'), d = [].slice.call(document.querySelectorAll('#dias [role=tab]'));
+      return {listas: l.length, nomes: d.map(function(x){ return x.querySelector('.dia__nome').textContent; }), sel: d.map(function(x){ return x.getAttribute('aria-selected'); }),
+        tab: d.map(function(x){ return x.tabIndex; }), painel: d.map(function(x){ var p = document.getElementById(x.getAttribute('aria-controls')); return !!p && !!p.getClientRects().length; }),
+        notas: d.map(function(x){ return !!x.querySelector('.dia__nota'); }), nome: l[0] && l[0].getAttribute('aria-label')}; })()""")
+    ver(t['listas'] == 1 and t['nomes'] == nomes and t['sel'] == ['true'] + ['false'] * 5 and t['tab'] == [0] + [-1] * 5 and all(t['painel']) and t['nome'],
+        'um só seletor: %s' % ' '.join(nomes), 'os dias estão assim: %s, e deviam ser %s' % (t, nomes))
+    ver(not any(t['notas']), 'sem praia aberta não levam nota', 'sem praia aberta os dias trazem notas: %s' % t['notas'])
+    clicar(c, '#dia-1')
+    esperar(c, "/amanhã/.test(document.querySelector('.melhores__titulo').textContent)", 5)
+    l = c.js(_LISTA)
+    ver([x['nota'] for x in l] == as_melhores(f, 1), 'amanhã, «As melhores» passam a ser as de amanhã', 'amanhã a lista diz %s, e devia dizer %s' % (l, as_melhores(f, 1)))
+    mapa_pronto(c)
+    # Com uma praia: cada dia leva a nota dela, e o dia manda em tudo.
+    d = escolher(c, NAZARE)
+    ver(d['dia'].endswith('amanhã, %d' % (AGORA + timedelta(days=1)).day) and d['nota'] == nota(f, NAZARE, 1), 'a praia abre no dia que estava escolhido («%s»)' % d['dia'],
+        'com amanhã escolhido a praia abriu em «%s» com %s, e a nota de amanhã é %s' % (d['dia'], d['nota'], nota(f, NAZARE, 1)))
+    clicar(c, '#v-estrela')
+    maus, vistos = [], []
+    for k, tec, esp in ((1, None, 1), (2, 'ArrowRight', 2), (3, 'ArrowRight', 3), (5, 'End', 5), (0, 'ArrowRight', 0), (5, 'ArrowLeft', 5), (0, 'Home', 0), (4, 'clique', 4)):
+        if tec == 'clique':
+            clicar(c, '#dia-4')
+        elif tec:
+            if foco(c)[:4] != '#dia':
+                clicar(c, '#dia-1')
+            tecla(c, tec)
+        mapa_parado(c)
+        parado(c)
+        d, e = ler(c), etiqueta(c)
+        fav = c.js("+document.querySelector('.fav .pas').textContent")
+        esperado = [nota(f, NAZARE, esp, q) for q in 'nmd']
+        visto = [d['nota']] + [p['nota'] for p in d['partes']]
+        sel = [i for i, x in enumerate(d['dias']) if x['sel']]
+        if visto != esperado or sel != [esp] or fav != esperado[0] or not e or e['nota'] != esperado[0] or d['palavra'] != palavra(f, NAZARE, esp) \
+                or [x['nota'] for x in d['dias']] != [nota(f, NAZARE, j) for j in range(6)] or (tec and foco(c) != '#dia-%d' % esp):
+            maus.append('%s: esperava o dia %d com %s «%s», e está o %s com %s «%s», favorita %s, mapa %s, foco %s'
+                        % (tec, esp, esperado, palavra(f, NAZARE, esp), sel, visto, d['palavra'], fav, e and e['nota'], foco(c)))
+        vistos.append(esp)
+    ver(not maus, 'setas, Home, End e o rato: o dia muda a nota do cartão, das partes, das tuas praias e do mapa', 'os dias: %s' % maus)
+    ditos = [x['lido'] for x in ler(c)['dias']]
+    ver(all(x.lower().endswith('%s, nota %d em 100' % (palavra(f, NAZARE, k).lower(), nota(f, NAZARE, k))) for k, x in enumerate(ditos)),
+        'e cada dia lê-se inteiro: «%s»' % ditos[0], 'os dias leem-se %s' % ditos)
+    escrever(c, 'furadouro')
+    s = [x for x in sugestoes(c) if x['i'] == PORID[FURADOURO]['i']]
+    ver(s and s[0]['nota'] == str(nota(f, FURADOURO, 4)), 'a procura também mostra as notas do dia escolhido', 'no dia 4 a procura diz %s, e a nota é %s' % (s, nota(f, FURADOURO, 4)))
+
+
+# RODAR O TABLET passa a fronteira dos 1000 px com a página aberta: a cápsula e as
+# vistas dão lugar ao painel com o mapa, e outra vez ao contrário.
+@seccao('1f', 'rodar o tablet')
+def _():
+    f = notas()
+    c = novo(820, 1180, webgl=True, antes="window.__erros = []; addEventListener('error', function(e){ if(e.message) __erros.push(e.message); }); addEventListener('unhandledrejection', function(e){ __erros.push(String(e.reason)); });")
+
+    def esta(oque, quer, praia=None):
+        """O que tem de estar à vista (`quer`), e nada do que é da outra largura."""
+        time.sleep(.3)
+        esperar(c, "!document.getAnimations().some(function(a){ return a.playState === 'running'; })", 3)
+        b, d = c.js(_CAIXAS), ler(c)
+        vistos = [k for k in ('capsula', 'retrato', 'melhores', 'resultado', 'onde', 'mapa', 'topo') if b.get(k)]
+        e = etiqueta(c) if b.get('mapa') and praia else None
+        ver(vistos == quer and (praia == d['praia'] or 'resultado' not in quer) and (not praia or 'mapa' not in quer or (e and e['nome'] == praia)),
+            '%s: %s' % (oque, ', '.join(quer)), '%s: devia ver-se %s%s, e vê-se %s, com o cartão de %s e a etiqueta %s' % (oque, quer, ' com ' + praia if praia else '', vistos, d['praia'], e))
+    esperar(c, "document.querySelectorAll('#retrato .pas').length > 3", 8)
+    esta('ao alto, na primeira visita', ['capsula', 'retrato', 'topo'])
+    tamanho(c, 1180, 820)
+    mapa_pronto(c)
+    esperar(c, _LISTA + '.length', 5)
+    esta('deitado', ['melhores', 'mapa', 'topo'])
+    ver(c.js('__mapa.emCasa()') and [x['nota'] for x in c.js(_LISTA)] == as_melhores(f), '  com o país inteiro e as melhores do continente', 'ao deitar o tablet a lista diz %s, e o mapa está no zoom %s' % (c.js(_LISTA), c.js('__mapa.mapa.getZoom()')))
+    escolher(c, FURADOURO)
+    mapa_parado(c)
+    tamanho(c, 820, 1180)
+    esta('ao alto outra vez, com uma praia aberta', ['capsula', 'resultado', 'onde', 'topo'], 'Praia do Furadouro')
+    clicar(c, '.capsula__um[data-vista=mapa]')
+    mapa_parado(c)
+    esta('no Mapa', ['capsula', 'mapa'], 'Praia do Furadouro')
+    tamanho(c, 1180, 820)
+    mapa_parado(c)
+    esta('e deitado a partir do Mapa', ['resultado', 'mapa', 'topo'], 'Praia do Furadouro')
+    ver(not c.js('__erros'), '  sem nenhum erro', 'a rodar o tablet houve erros: %s' % c.js('__erros'))
+
+
+# =========================================================================
+# A PROCURA. Praias e concelhos na mesma lista, com o teclado, o rato e o dedo.
+@seccao('2', 'teclado na procura')
+def _():
+    notas()
+    c = novo(1280, 900)
+    escrever(c, 'nazare')
+    s = sugestoes(c)
+    ver(any(x['nome'] == 'Praia da Nazaré' for x in s), 'sem acentos encontra-se a Nazaré (%d sugestões)' % len(s), '«nazare» deu %s' % s)
+
+    # As setas marcam UMA, ela vê-se (3:1 contra a vizinha, WCAG 1.4.11) e o
+    # leitor de ecrã sabe qual é. O Enter abre essa, e não a primeira.
+    tecla(c, 'ArrowDown', 2)
+    m = c.js(r"""(function(){ var sel = document.querySelectorAll('.sugestao[aria-selected="true"]'), cx = document.getElementById('procura');
+      if(sel.length !== 1) return {n: sel.length}; var m = sel[0], cs = getComputedStyle(m), v = m.nextElementSibling || m.previousElementSibling;
+      var r = m.getBoundingClientRect(), p = m.parentNode.getBoundingClientRect();
+      return {n: 1, ad: cx.getAttribute('aria-activedescendant'), id: m.id, i: m.dataset.i, exp: cx.getAttribute('aria-expanded'),
+        linha: cs.outlineStyle === 'none' ? 0 : parseFloat(cs.outlineWidth), cor: cs.outlineColor, fundo: getComputedStyle(v).backgroundColor,
+        vista: r.top >= p.top - 1 && r.bottom <= p.bottom + 1, lugar: [].indexOf.call(m.parentNode.children, m)}; })()""")
+    r = razao(_rgba(m['cor'])[:3], _rgba(m['fundo'])[:3]) if m.get('linha') else 0
+    ver(m['n'] == 1 and m['ad'] == m['id'] and m['exp'] == 'true' and m['vista'] and m['lugar'] == 1 and m['linha'] >= 1 and r >= 3,
+        'duas setas marcam a 2.ª, com um contorno de %.1f:1' % r, 'as setas: %s, contorno %.2f:1' % (m, r))
+    segunda = sugestoes(c)[1]
+    if segunda['i'] is None:            # a 2.ª é o concelho: desce-se até uma praia
+        tecla(c, 'ArrowDown')
+        segunda = sugestoes(c)[2]
+    tecla(c, 'Enter')
+    d = cartao(c, PRAIAS[segunda['i']]['id'])
+    ver(d['praia'] == segunda['nome'] and c.js("document.getElementById('procura').value") == '' and not sugestoes(c),
+        'o Enter abre a marcada (%s) e a caixa fica limpa' % d['praia'], 'o Enter abriu %s, e a marcada era %s' % (d['praia'], segunda))
+    escrever(c, 'praia')
+    tecla(c, 'End')
+    fim = [x['marcada'] for x in sugestoes(c)]
+    tecla(c, 'Home')
+    ini = [x['marcada'] for x in sugestoes(c)]
+    ver(fim[-1:] == [True] and ini[:1] == [True] and sum(fim) == sum(ini) == 1, 'End e Home vão à última e à primeira', 'End e Home: %s e %s' % (fim, ini))
+
+    # Três letras e Enter chegam para a Nazaré.
+    escrever(c, 'naz')
+    s = sugestoes(c)
+    tecla(c, 'Enter')
+    d = cartao(c, NAZARE)
+    ver(s[0]['nome'] == 'Praia da Nazaré' and s[1]['c'] and s[1]['nome'] == 'Nazaré', '«naz» e Enter abrem a Praia da Nazaré; o concelho vem a seguir',
+        '«naz» deu %s, e o Enter abriu %s' % (s[:2], d['praia']))
+
+    # Sem resultados: diz-se, e a lista não fica «aberta» sobre nada.
+    escrever(c, 'zzzznaoexiste')
+    e = c.js("(function(p){ return [document.getElementById('procura-estado').textContent, p.getAttribute('aria-expanded'), document.getElementById('sugestoes').hidden,"
+             " p.getAttribute('aria-activedescendant'), document.getElementById('procura-estado').getAttribute('role')]; })(document.getElementById('procura'))")
+    ver(e == ['Não encontrei essa praia.', 'false', True, None, 'status'], 'sem resultados: «%s»' % e[0], 'sem resultados a página diz %s' % e)
+
+    # O RATO. Uma <li role=option> não recebe foco: o mousedown tirava-o da caixa,
+    # a lista fechava-se, e o clique já não apanhava nada. Só um rato a sério o vê.
+    escrever(c, 'praia grande')
+    terceira = [x for x in sugestoes(c) if x['i'] is not None][2]
+    clicar(c, '#sugestoes [data-i="%d"]' % terceira['i'])
+    d = cartao(c, PRAIAS[terceira['i']]['id'])
+    ver(d['praia'] == terceira['nome'], 'o rato abre aquela em que carregou (a 3.ª, %s)' % d['praia'], 'o rato em %s abriu %s' % (terceira, d['praia']))
+
+    # A lista fecha quando o foco sai com Tab: aberta, tapava o que vem a seguir.
+    escrever(c, 'praia')
+    abertas = len(sugestoes(c))
+    for _i in range(4):
+        tecla(c, 'Tab')
+        if not c.js("!!document.activeElement.closest('.procura')"):
+            break
+    ver(abertas and not sugestoes(c) and c.js("document.getElementById('procura').getAttribute('aria-expanded')") == 'false',
+        'sair com Tab (para %s) fecha a lista' % foco(c), 'com o foco em %s a lista continua aberta (%d sugestões)' % (foco(c), len(sugestoes(c))))
+    # Escape: primeiro a lista, depois o que se escreveu.
+    escrever(c, 'praia')
+    tecla(c, 'Escape')
+    s, v = sugestoes(c), c.js("document.getElementById('procura').value")
+    tecla(c, 'Escape')
+    ver(not s and v == 'praia' and c.js("document.getElementById('procura').value") == '', 'o Escape fecha a lista, e outro limpa a caixa',
+        'um Escape com a lista aberta devia só fechá-la: a caixa ficou com «%s» e a lista com %s' % (v, [x['nome'] or x['meta'] for x in s] or 'nada'))
+
+    # A caixa vazia lembra as últimas, da mais recente para a mais antiga, sem a
+    # que está aberta nem as guardadas.
+    escolher(c, MATOSINHOS)
+    escolher(c, FURADOURO)
+    clicar(c, '#v-estrela')
+    escolher(c, NAZARE)
+    clicar(c, '#procura')
+    s = sugestoes(c)
+    nomes = [x['nome'] for x in s if x['i'] is not None]
+    ver(s and s[0]['titulo'] and s[0]['meta'] == 'Recentes' and nomes[:1] == ['Praia de Matosinhos'] and len(nomes) <= 5
+        and 'Praia da Nazaré' not in nomes and 'Praia do Furadouro' not in nomes, 'a caixa vazia mostra as «Recentes»: %s' % ', '.join(nomes),
+        'a caixa vazia mostra %s' % s)
+    tecla(c, 'ArrowDown')
+    tecla(c, 'Enter')
+    ver(cartao(c, MATOSINHOS)['praia'] == 'Praia de Matosinhos', 'e chega-se lá com a seta e o Enter', 'a seta e o Enter nas recentes não abriram Matosinhos')
+    fechar(c)
+    c = novo(1280, 900)
+    clicar(c, '#procura')
+    ver(not sugestoes(c), 'a quem chega pela primeira vez, a caixa vazia não mostra nada', 'numa primeira visita a caixa vazia mostra %s' % sugestoes(c))
+
+
+def dentro_da_vista(c, ids):
+    """Quantas destas praias o mapa tem no ecrã."""
+    return c.js("(function(v){ return %s.filter(function(i){ return v.indexOf(i) >= 0; }).length; })(__mapa.visiveis())" % json.dumps([PORID[i]['i'] for i in ids]))
+
+
+# OS CONCELHOS. Escrever um mostra-o, com as praias dele por baixo; escolhê-lo
+# leva o mapa até elas.
+@seccao('2c', 'os concelhos na procura')
+def _():
+    f = notas()
+
+    def de(concelho):
+        return [p for p in PRAIAS if p['c'] == concelho and p['m']]
+    todas = lambda conc: [p for p in PRAIAS if p['c'] == conc]
+    for larg, alt in ((1280, 900), (390, 844)):
+        rot = '%d px' % larg
+        c = novo(larg, alt, webgl=True)
+        if not c.movel:
+            mapa_pronto(c)
+        escrever(c, 'aljezur')
+        s = sugestoes(c)
+        praias = [x for x in s if x['i'] is not None]
+        certo = sorted((nota(f, p['id']) for p in todas('Aljezur')), reverse=True)[:5]
+        ver(s[0]['nome'] == 'Aljezur' and s[0]['c'] and s[0]['meta'] == '%d praias' % len(todas('Aljezur')) and all(PRAIAS[x['i']]['c'] == 'Aljezur' for x in praias)
+            and [int(x['nota']) for x in praias] == certo, '%s: «aljezur» dá o concelho («%s») e as melhores praias dele (%s)' % (rot, s[0]['meta'], ', '.join(map(str, certo))),
+            '%s: «aljezur» deu %s' % (rot, [(x['nome'], x['meta'], x['nota']) for x in s]))
+        clicar(c, '#sugestoes [data-c]')
+        mapa_pronto(c)
+        esperar(c, "!document.getElementById('mapa-voltar').hidden", 8)
+        mapa_parado(c)
+        ids = [p['id'] for p in de('Aljezur')]
+        quantas = dentro_da_vista(c, ids)
+        ver(quantas == len(ids) and c.js("document.body.dataset.vista") == ('mapa' if c.movel else 'inicio') and c.js("document.getElementById('ilhas').hidden"),
+            '%s: escolher o concelho leva o mapa às %d praias dele' % (rot, len(ids)), '%s: depois de escolher Aljezur o mapa mostra %d das %d praias; vista %s'
+            % (rot, quantas, len(ids), c.js("document.body.dataset.vista")))
+        if not c.movel:
+            l, z = c.js(_LISTA), c.js("document.querySelector('.melhores__zona').textContent")
+            ver(z == 'Nesta zona' and l and l[0]['nota'] == max(nota(f, PRAIAS[i]['id']) for i in c.js('__mapa.visiveis()')), 'e «As melhores» passam a ser as desta zona',
+                'com Aljezur no mapa a lista diz «%s»: %s' % (z, l))
+        clicar(c, '#mapa-voltar')
+        mapa_parado(c)
+        esperar(c, "document.getElementById('mapa-voltar').hidden", 5)
+        ver(c.js("__mapa.emCasa() && document.getElementById('mapa-voltar').hidden && !document.getElementById('ilhas').hidden"), '%s: «Portugal» volta ao país todo' % rot,
+            '%s: o botão Portugal não voltou ao país' % rot)
+        if c.movel:
+            fechar(c)
             continue
-        comMare += 1
-        t = d['texto']
-        # NUNCA metros: o datum desta fonte não os paga.
-        if re.search(r'\d+[,.]\d+\s*m\b', t) or re.search(r'\d+\s*m\b', t):
-            erro('a maré mostra METROS, e o datum desta fonte não os paga: %r' % t)
-        # As palavras do Instituto Hidrográfico, não «maré alta»/«maré baixa».
-        if 'maré alta' in t.lower() or 'maré baixa' in t.lower():
-            erro('a maré usa «maré alta/baixa» em vez de «preia-mar/baixa-mar»: %r' % t)
-        if not re.search(r'(preia|baixa)-mar às \d\dh\d\d', t):
-            erro('a maré não diz uma hora no formato esperado: %r' % t)
-        # TODOS os extremos da curva são marcados. Houve uma versão que só
-        # mostrava os das 9h-19h, e o desenho ficava com três picos e um só
-        # ponto — quem olha pergunta porque é que os outros não contam.
-        # Alternam: duas preia-mares seguidas seriam um pico contado a dobrar,
-        # que é o defeito que os patamares da grelha horária provocam.
-        tipos = re.findall(r'(preia|baixa)-mar', t)
-        for i in range(1, len(tipos)):
-            if tipos[i] == tipos[i-1]:
-                erro('duas «%s-mar» seguidas — um pico contado a dobrar: %r' % (tipos[i], t))
-        # A nota visível saiu a pedido. O que NÃO pode sair é o texto escondido:
-        # é o nome acessível do desenho, e sem ele o gráfico passa a existir só
-        # para quem vê.
-        if not d['texto'].strip():
-            erro('o SVG da maré ficou sem o texto que o descreve — mudo para leitores de ecrã')
-        # O DESENHO. A curva tem de existir e ter forma — um `d` curto seria uma
-        # linha recta, ou seja, dados em falta a passar por maré.
-        if len(d['curva']) < 200:
-            erro('a curva da maré está vazia ou é uma recta: %d caracteres' % len(d['curva']))
-        # TODOS OS EXTREMOS DA CURVA ESTÃO MARCADOS. Comparar os pontos com o
-        # texto não chega: se alguém voltar a filtrar, os dois encolhem juntos
-        # e a asserção não dá por nada — medido, a mutação passou.
-        # Um dia civil tem 3 ou 4 extremos (medido em 60 dias-praia: 4 em 50
-        # deles, 3 nos outros, porque quatro ocupam ~24,8 h e um transborda).
-        # Filtrar pela janela de praia deixaria 1 ou 2. Daí o corte em 3.
-        if d['pontos'] < 3:
-            erro('só %d extremos marcados — um dia tem 3 ou 4, alguém está a filtrar' % d['pontos'])
-        # Um ponto e um rótulo por extremo, e nem mais nem menos.
-        if d['pontos'] != len(re.findall(r'-mar às', d['texto'])):
-            erro('%d pontos no desenho para %d extremos no texto'
-                 % (d['pontos'], len(re.findall(r'-mar às', d['texto']))))
-        if d['horas'] != d['pontos']:
-            erro('%d rótulos de hora para %d pontos' % (d['horas'], d['pontos']))
-        # UM DESENHO QUE SÓ EXISTE PARA QUEM VÊ NÃO ENTRA NESTE CARTÃO.
-        if d['rotulo'] != 'v-mare-txt':
-            erro('o SVG da maré não aponta para o texto que o descreve: %r' % d['rotulo'])
-        # OS RÓTULOS NÃO SE PISAM NEM SAEM DA TELA. Com quatro extremos num dia
-        # e o cartão a 375 px, as horas ficam a poucos pixéis umas das outras;
-        # as altas vão por cima da curva e as baixas por baixo do bloco de água,
-        # e é isso que as separa. Se alguém mexer nessa altura, isto apanha.
-        z=json.loads(c.js(r"""JSON.stringify((function(){
-          var ts=[...document.querySelectorAll('#v-mare-svg .mare__hora')];
-          var svg=document.getElementById('v-mare-svg').getBoundingClientRect();
-          var r=ts.map(function(x){var b=x.getBoundingClientRect();
-            return {t:x.textContent, e:b.left, d:b.right, c:b.top};});
-          var ch=[];
-          for(var i=0;i<r.length;i++) for(var j=i+1;j<r.length;j++)
-            if (r[i].d>r[j].e && r[j].d>r[i].e && Math.abs(r[i].c-r[j].c)<12)
-              ch.push(r[i].t+' x '+r[j].t);
-          return {choques: ch,
-                  fora: r.filter(function(x){return x.e<svg.left-1||x.d>svg.right+1;})
-                         .map(function(x){return x.t;})};})())"""))
-        # A ESCALA DO SVG TEM DE SER 1. O viewBox era fixo em 300 unidades e o
-        # `preserveAspectRatio="none"` esticava o desenho até à largura do
-        # cartão — e esticava TAMBÉM as letras. Medido: 1,06x no telemóvel, onde
-        # não se nota, e 1,8x no computador, onde as horas saem deformadas. Foi
-        # assim que o defeito chegou ao ar. Agora o viewBox é escrito em pixéis.
-        e=json.loads(c.js(r"""JSON.stringify((function(){
-          var s=document.getElementById('v-mare-svg');
-          var r=s.getBoundingClientRect(), vb=s.getAttribute('viewBox').split(' ').map(Number);
-          return {x: r.width/vb[2], y: r.height/vb[3], vb: s.getAttribute('viewBox')};})())"""))
-        # E A LARGURA É A DOS BLOCOS. Foi reportado que o gráfico saía estreito
-        # e centrado: o `app.js` velho servido de cache escrevia um viewBox de
-        # 300 unidades num HTML que já não tinha o `preserveAspectRatio="none"`
-        # que o esticava, e o `meet` por omissão encaixava-o ao meio. Os URLs
-        # passaram a levar a versão para as duas metades nunca se misturarem —
-        # isto é a rede por baixo disso.
-        lb=json.loads(c.js(r"""JSON.stringify((function(){
-          var b=document.querySelector('.bloco'), m=document.getElementById('v-mare-svg');
-          if(!b||!m) return null;
-          return {bloco: b.getBoundingClientRect().width,
-                  mare: m.getBoundingClientRect().width};})())"""))
-        if lb and abs(lb['mare'] - lb['bloco']) > 1:
-            erro('o gráfico da maré mede %.0f px e os blocos %.0f — devia ocupar a mesma largura'
-                 % (lb['mare'], lb['bloco']))
-        if abs(e['x'] - 1) > 0.02 or abs(e['y'] - 1) > 0.02:
-            erro('o SVG da maré está esticado x%.2f y%.2f (viewBox %s) — as letras deformam'
-                 % (e['x'], e['y'], e['vb']))
-        if z['choques']: erro('horas da maré sobrepostas: %s' % z['choques'])
-        if z['fora']: erro('horas da maré fora da tela: %s' % z['fora'])
-        # A FAIXA É UMA E CONTÍNUA, do princípio da manhã ao fim da tarde —
-        # pedido assim. Esteve partida em duas, com a fenda do almoço à vista.
-        # O que ela marca é o DIA DE PRAIA, e não «as horas que pontuam»: essa
-        # distinção é de cálculo e vive na /metodologia/.
-        # Mas os EXTREMOS têm de continuar a sair do modelo: se alguém mudar as
-        # janelas e a faixa ficar com as horas antigas, isto apanha.
-        js = d['janelas']
-        if len(js) != 1:
-            erro('a maré tem %d faixas e devia ter uma contínua' % len(js))
+        # Há duas Lagoas (Algarve e Açores): aparecem as duas, e distinguem-se.
+        escrever(c, 'lagoa')
+        lag = [x for x in sugestoes(c) if x['c']]
+        ver(len(lag) == 2 and lag[0]['meta'] != lag[1]['meta'], 'dois concelhos com o mesmo nome aparecem os dois: %s' % ', '.join(x['meta'] for x in lag),
+            '«lagoa» deu os concelhos %s' % lag)
+        fechar(c)
+    # Sem WebGL não há mapa para mostrar: mostra-se a lista, com o Enter e com o rato.
+    c = novo(1280, 900)
+    esperar(c, "document.getElementById('mapa').hasAttribute('data-desenho')", 8)
+    certo = [nota(f, p['id']) for p in de('Aljezur')][:8]
+    for como in ('o Enter', 'o rato'):
+        escrever(c, 'aljezur')
+        if como == 'o rato':
+            clicar(c, '#sugestoes [data-c]')
         else:
-            largura = js[0][1] - js[0][0]
-            horas = M_HORAS[-1][1] - M_HORAS[0][0]
-            esperado = d['svgL'] * horas / 23.0
-            if abs(largura - esperado) > 4:
-                erro('a faixa mede %.0f px e as %dh do dia de praia dão %.0f'
-                     % (largura, horas, esperado))
-    # E A MESMA COISA NUM ECRÃ LARGO, que é onde o esticão aparecia: a 390 px
-    # a escala era 1,06 e passava despercebida; a 1280 era 1,8.
-    c.cmd('Emulation.setDeviceMetricsOverride', width=1280, height=900,
-          deviceScaleFactor=1, mobile=False)
-    time.sleep(.6)
-    c.js("document.getElementById('dia-0').click()"); time.sleep(.5)
-    w=json.loads(c.js(r"""JSON.stringify((function(){
-      var s=document.getElementById('v-mare-svg');
-      if(!s || s.closest('#v-mare').hidden) return null;
-      var r=s.getBoundingClientRect(), vb=s.getAttribute('viewBox').split(' ').map(Number);
-      return {x: r.width/vb[2], larg: Math.round(r.width)};})())"""))
-    if w and abs(w['x'] - 1) > 0.02:
-        erro('a 1280 px o SVG da maré está esticado x%.2f (largura %d)' % (w['x'], w['larg']))
-    if len(falhas) == antes:
-        print('  maré          ✓ %d dos %d dias, todos os extremos marcados, só horas, a alternar'
-              % (comMare, vistos))
-        print('  sem esticão   ✓ escala 1:1 a 390 e a 1280 px — as letras não deformam')
-finally: c.fechar()
+            tecla(c, 'Enter')
+        esperar(c, "document.querySelectorAll('#sugestoes [data-i]').length", 3)
+        s = sugestoes(c)
+        ver(s and s[0]['meta'] == 'Aljezur' and [int(x['nota']) for x in s[1:]] == certo, 'sem WebGL, escolher o concelho com %s lista-lhe as praias' % como,
+            'sem WebGL (ou sem rede para o mapa), escolher o concelho de Aljezur na procura com %s %s' % (como, 'mostra %s' % [x['nome'] or x['meta'] for x in s] if s else 'não mostra nada: a lista das praias dele abre e fecha no mesmo clique'))
 
-print('\n== 6e. o aviso de segurança ==')
-# ESTEVE MORTO. O `.veredicto__aviso--perigo` existia no CSS desde que o aviso
-# de segurança foi separado do de conforto — com um comentário a dizer que um
-# veto de trovoada «não pode ser dito no mesmo tom amarelo que a água está
-# fria» — e o app.js NUNCA lhe punha a classe. A única coisa no ecrã que pode
-# impedir alguém de se magoar era pintada com a cor do desconforto.
-# Não acontece na previsão de hoje, por isso força-se.
-ENXERTO_PERIGO = r"""
-(function () {
-  var t = setInterval(function () {
-    if (!window.Modelo || !window.Modelo.avaliarDia) return;
-    clearInterval(t);
-    var orig = window.Modelo.avaliarDia, primeiro = null;
-    window.Modelo.avaliarDia = function () {
-      var r = orig.apply(this, arguments);
-      /* Trovoada (perigo) E chuva a sério (conforto) ao mesmo tempo, com a
-         chuva PRIMEIRO na lista dos vetos — que é a ordem real do modelo. É
-         este o caso em que a caixa vermelha nomeava a chuva.
-         Marca-se pelo DIA e não pela primeira chamada: com o retry da bateria,
-         um contador gasta-se numa renderização que nunca chega ao ecrã. */
-      if (primeiro === null) primeiro = arguments[3];
-      if (arguments[3] === primeiro && r && r.v) {
-        r.v.perigo = true;
-        r.v.vetos = ['chuva quase certa', 'chuva a sério'];
-        r.v.avisos = ['pode haver trovoada'];
-        r.v.perigos = ['pode haver trovoada'];
-      }
-      return r;
-    };
-  }, 5);
-})();
-"""
-c=Chrome(porta=livre())
-try:
-    c.cmd('Emulation.setDeviceMetricsOverride',width=375,height=812,deviceScaleFactor=1,mobile=True)
-    c.cmd('Page.addScriptToEvaluateOnNewDocument', source=ENXERTO_PERIGO)
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.6)
-    escolherPraia(c)
-    d=json.loads(c.js(r"""JSON.stringify((function(){
-      var a = document.getElementById('v-aviso');
-      return { escondido: a.hidden, classes: a.className,
-               texto: a.innerText.replace(/\s+/g,' ').trim(),
-               temTriangulo: !!a.querySelector('svg'),
-               fundo: getComputedStyle(a).backgroundColor,
-               cor: getComputedStyle(a).color };})())"""))
-    if d['escondido']:
-        # SILÊNCIO NÃO É APROVAÇÃO. Isto imprimia uma nota e seguia em frente,
-        # portanto uma secção inteira podia deixar de medir sem ninguém saber —
-        # foi assim que a 6d-bis esteve morta meses. Se o enxerto não pega, o
-        # que se sabe é que NÃO se mediu, e isso é uma falha da bateria.
-        (semMedida if not int(c.js("document.querySelectorAll('.dia').length") or 0)
-         else erro)('o enxerto do perigo não pegou: a caixa do aviso ficou '
-                    'escondida, e as seis asserções desta secção não correram')
-    else:
-        antes=len(falhas)
-        if 'veredicto__aviso--perigo' not in d['classes']:
-            erro('o aviso de trovoada saiu com as classes %r — sem a de perigo, fica no amarelo do conforto' % d['classes'])
-        if not d['temTriangulo']:
-            erro('o aviso de segurança não traz o triângulo')
-        if 'trovoada' not in d['texto']:
-            erro('o aviso não nomeia o perigo: %r' % d['texto'])
-        # E NÃO NOMEIA O QUE NÃO É PERIGO. Lia-se `vetos[0]`, que é o primeiro
-        # veto e não o primeiro PERIGO: como a chuva é empilhada antes do mar,
-        # um dia de chuva a sério com o mar a 3,2 m escrevia, na caixa
-        # vermelha, «Aviso de segurança: chuva quase certa» e escondia o mar.
-        for conforto in ('chuva quase certa', 'chuva a sério', 'frio a mais'):
-            if conforto in d['texto']:
-                erro('a caixa de SEGURANÇA nomeia «%s», que é conforto e não perigo: %r'
-                     % (conforto, d['texto']))
-        if 'sai da água' not in d['texto']:
-            erro('o aviso de trovoada não diz o que fazer: %r' % d['texto'])
-        if d['fundo'] == d['cor']:
-            erro('o aviso está da mesma cor que o fundo')
-        if len(falhas)==antes:
-            print('  perigo        ✓ %r' % d['texto'][:64])
-            print('  com triângulo ✓ e com a caixa vermelha, não a amarela do conforto')
-    # E O CONTRÁRIO: num dia sem perigo a classe NÃO pode ficar colada. O
-    # comentário prometia isto e o que estava escrito a seguir era um clique e
-    # mais nada — nem uma leitura, nem uma asserção. O enxerto só mexe na
-    # PRIMEIRA chamada ao avaliarDia (`n++ === 0`), portanto os outros cinco
-    # dias vêm limpos e servem de contraprova.
-    antes = len(falhas)
-    limpo = None
-    for i in (5, 4, 3, 2, 1):
-        c.js("var b=document.getElementById('dia-%d'); if(b) b.click()" % i)
-        time.sleep(.5)
-        x = json.loads(c.js(r"""JSON.stringify((function(){
-          var a = document.getElementById('v-aviso');
-          return { dia: %d, escondido: a.hidden, classes: a.className,
-                   texto: a.innerText.replace(/\s+/g,' ').trim() };})())""" % i))
-        if x['escondido'] or not x['texto']:
-            limpo = x; break
-    if limpo is None:
-        print('  · os seis dias trazem aviso — sem dia limpo para a contraprova hoje')
-    elif 'veredicto__aviso--perigo' in limpo['classes']:
-        erro('a classe de PERIGO ficou colada num dia sem aviso nenhum (dia %d): %r'
-             % (limpo['dia'], limpo['classes']))
-    elif len(falhas) == antes:
-        print('  não fica colada ✓ o dia %d não traz perigo e a classe saiu com ele'
-              % limpo['dia'])
-finally: c.fechar()
 
-# --------------------------------------------------------------------- 6i
-print('\n== 6i. contraste da PÁGINA INTEIRA, a rolar ==')
-# As outras medições de contraste são em sítios fixos — o topo, um painel
-# aberto, o tema escuro — e por isso nunca chegavam ao mapa nem ao rodapé.
-# Provado por mutação: devolver o `.mapa__titulo` a `--tinta-3` deixava-o a
-# 2,89:1 e a bateria dava FALHAS: 0. O céu é `position: fixed`, portanto o que
-# está por trás de um texto MUDA com a rolagem: o mesmo rótulo que passa a meio
-# da página chumba quando sobe até à parte escura do gradiente. Só se sabe
-# rolando.
-for tema in ('light', 'dark'):
-    for larg, alt, rot in ((390, 844, 'telemóvel'), (1280, 900, 'computador')):
-        c = Chrome(porta=livre())
-        try:
-            antes = len(falhas)
-            c.cmd('Emulation.setDeviceMetricsOverride', width=larg, height=alt,
-                  deviceScaleFactor=1, mobile=larg < 768)
-            c.cmd('Emulation.setEmulatedMedia',
-                  features=[{'name': 'prefers-color-scheme', 'value': tema}])
-            c.abrir('http://127.0.0.1:%d/' % PORTA, espera=2.6)
-            escolherPraia(c)
-            # E OS QUATRO CÉUS, FORÇADOS. O fundo muda com o veredicto, portanto
-            # o que está por trás de cada texto depende do TEMPO QUE FAZ no dia
-            # em que isto corre. Medi «limpo» num dia de céu cinzento e o mesmo
-            # ficheiro deu oito falhas num runner do GitHub, onde o céu estava
-            # azul: 4,13 a 4,29:1 nos links do rodapé. Uma guarda que só apanha
-            # o defeito quando o tempo colabora não é uma guarda — é a mesma
-            # lição das outras cegas, aplicada ao contraste.
-            passos = 0
-            for cor in ('', 'verde', 'amarelo', 'vermelho'):
-                c.js("document.body.%s" % (("setAttribute('data-cor','%s')" % cor)
-                                           if cor else "removeAttribute('data-cor')"))
-                time.sleep(1.3)          # a transição do céu é de 1s
-                vistos, y = {}, 0
-                total = int(c.js("document.body.scrollHeight"))
-                for _ in range(8):
-                    if y >= total: break
-                    c.js("scrollTo(0,%d)" % y); time.sleep(.35)
-                    for m in contraste(c):
-                        k = m.split(' @')[0]
-                        if k not in vistos: vistos[k] = m
-                    y += int(alt * .85); passos += 1
-                if vistos:
-                    erro('contraste (%s, %s, céu %s): %s'
-                         % (tema, rot, cor or 'inicial', list(vistos.values())[:4]))
-            c.js("document.body.removeAttribute('data-cor'); scrollTo(0,0)")
-            if len(falhas) == antes:
-                print('  %-6s %-11s ✓ limpo nos 4 céus, em %d ecrãs' % (tema, rot, passos))
-        finally:
-            c.fechar()
+# OS NOMES OFICIAIS. Escrever o nome de cada uma das 761 águas balneares da APA —
+# o que está na bandeira azul e no edital — tem de levar àquela areia, mesmo que
+# o OpenStreetMap lhe chame outra coisa («Esmoriz» é a Praia Velha).
+@seccao('2b', 'os nomes oficiais encontram-se')
+def _():
+    notas()
+    aguas = json.loads(ler_ficheiro(RAIZ, '_source', 'aguas-balneares.json'))['aguas']
+    c = novo(1280, 900)
+    # A lista de referência vem do disco, e não da página: uma página sem lista
+    # não se pode conferir contra si própria.
+    ref = [{'n': p['n'], 'a': p.get('a') or '', 'c': p['c'], 'la': p['la'], 'lo': p['lo']} for p in PRAIAS]
+    alvos = [{'n': a.get('ne') or a['n'], 'co': a['co'], 'la': a['la'], 'lo': a['lo']} for a in aguas]
+    clicar(c, '#procura')
+    r = c.js(r"""(function(praias, aguas){
+      var caixa = document.getElementById('procura'), lista = document.getElementById('sugestoes');
+      function limpa(s){ return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
+      function procura(q){ caixa.value = q; caixa.dispatchEvent(new Event('input', {bubbles: true}));
+        return {ps: [].slice.call(lista.querySelectorAll('[data-i]')), cs: lista.querySelectorAll('[data-c]').length}; }
+      var res = aguas.map(function(a){
+        var s = procura(a.n), perto = Infinity, alias = false, termos = limpa(a.n).split(' ');
+        s.ps.forEach(function(e){ var p = praias[+e.dataset.i], d = Math.hypot((a.la-p.la)*111.32, (a.lo-p.lo)*84.5);
+          if(d < perto){ perto = d; alias = !!e.querySelector('.sugestao__alias'); } });
+        return {n: a.n, co: a.co, quantas: s.ps.length + s.cs, perto: perto, alias: alias, deu: s.ps.slice(0, 3).map(function(e){ return praias[+e.dataset.i].n; }),
+          homonimas: s.ps.length > 0 && s.ps.every(function(e){ var q = praias[+e.dataset.i], b = limpa(q.n + ' ' + q.a + ' ' + q.c); return termos.every(function(t){ return b.indexOf(t) >= 0; }); })}; });
+      /* 4 km é a medida com que o actualizar-balneares.js diz que uma água
+         balnear «já está no site». E uma lista cheia de praias que casam com a
+         palavra, no nome ou no concelho («Prainha», «Porto»), é nome a menos de
+         quem procura, e não praia a menos no site. */
+      var tecto = Math.max.apply(0, res.map(function(x){ return x.quantas; })), maus = [], comuns = [], comAlias = 0;
+      res.forEach(function(x){ if(x.perto < 4){ if(x.alias) comAlias++; } else (tecto > 0 && x.quantas >= Math.min(8, tecto) && x.homonimas ? comuns : maus).push(x); });
+      /* Quem escreve o nome certo tem de a ter em primeiro, tenha ela os nomes
+         oficiais que tiver. */
+      var conta = {}; praias.forEach(function(p){ conta[limpa(p.n)] = (conta[limpa(p.n)] || 0) + 1; });
+      var ricas = praias.filter(function(p){ return p.a && p.a.split(' · ').length >= 2 && conta[limpa(p.n)] === 1; });
+      var perdem = ricas.map(function(p){ var e = procura(p.n).ps[0]; return [p.n, e ? praias[+e.dataset.i].n : null]; }).filter(function(x){ return x[0] !== x[1]; });
+      /* E o nome oficial que fez o encontro tem de aparecer: senão, quem escreve
+         «Esmoriz» vê uma «Praia Velha» que não pediu. */
+      var q = praias.filter(function(x){ return x.a && limpa(x.n).indexOf(limpa(x.a.split(' · ')[0])) < 0; })[0], e = procura(q.a.split(' · ')[0]).ps[0], al = e && e.querySelector('.sugestao__alias');
+      return {tecto: tecto, maus: maus, comuns: comuns.map(function(x){ return x.n + ' (' + x.co + ')'; }), comAlias: comAlias, ricas: ricas.length, perdem: perdem,
+        porque: [q.a.split(' · ')[0], e && e.querySelector('.sugestao__nome').firstChild.textContent, al && al.getClientRects().length ? al.textContent : null]}; })(%s, %s)"""
+             % (json.dumps(ref), json.dumps(alvos)))
+    ver(r['tecto'] >= 7 and not r['maus'], 'os %d nomes oficiais encontram a praia certa (%d por um nome que o cartão não mostra)' % (len(aguas), r['comAlias']),
+        '%d dos %d nomes oficiais não encontram a praia (a lista chega às %d): %s' % (len(r['maus']), len(aguas), r['tecto'], json.dumps(r['maus'][:8], ensure_ascii=False)))
+    ver(len(r['comuns']) <= 10, 'e só %d são palavras comuns, que enchem a lista antes de lá chegar: %s' % (len(r['comuns']), ', '.join(r['comuns'])),
+        '%d nomes oficiais perdem-se numa lista cheia: %s' % (len(r['comuns']), r['comuns']))
+    ver(r['ricas'] > 20 and not r['perdem'], 'as %d praias com vários nomes oficiais ganham a procura pelo seu' % r['ricas'], 'não ganham a procura pelo seu próprio nome: %s' % r['perdem'][:6])
+    ver(r['porque'][2], 'escrever «%s» mostra «%s» com «%s» ao lado' % tuple(r['porque']), 'escrever «%s» mostra «%s», e nada diz porquê' % tuple(r['porque'][:2]))
 
-# --------------------------------------------------------------------- 6h
-# --------------------------------------------------------------------- 6j
-print('\n== 6j. «perto de mim» no interior ==')
-# O botão do alfinete tinha um `.filter(function (p) { return p.m; })` que
-# deitava fora as 236 praias de rio. O resultado, medido: quem carrega nele em
-# Bragança recebia praias de mar a 152 km, com uma praia fluvial a 13. Em Vila
-# Real, 69 km com uma a 3. «Mais perto de ti» a mostrar o que está longe é a
-# única coisa que este botão não pode fazer.
-c = novo(390, 844, True)
-try:
-    antes = len(falhas)
-    # Bragança, que é o ponto de Portugal continental mais longe do mar.
-    c.cmd('Browser.grantPermissions', origin='http://127.0.0.1:%d' % PORTA,
-          permissions=['geolocation'])
-    c.cmd('Emulation.setGeolocationOverride', latitude=41.8061, longitude=-6.7567,
-          accuracy=20)
-    c.js("document.getElementById('perto').click()")
-    time.sleep(3.0)
-    d = json.loads(c.js(r"""JSON.stringify((function(){
-      var s = [...document.querySelectorAll('.sugestao[data-i]')];
-      return { quantas: s.length,
-               textos: s.slice(0,3).map(function(x){return x.textContent.replace(/\s+/g,' ').trim();}),
-               kms: s.map(function(x){ var m=(x.textContent||'').match(/(\d+)\s*km/); return m?+m[1]:null; })
-                     .filter(function(v){return v!=null;}) };})())"""))
-    if not d['quantas']:
-        erro('o alfinete em Bragança não devolveu praia nenhuma')
-    elif not d['kms']:
-        erro('as sugestões do alfinete não dizem a distância: %s' % d['textos'])
-    elif d['kms'][0] > 60:
-        erro('o alfinete em Bragança devolve a praia mais perto a %d km — há uma '
-             'fluvial a 13. Voltou o filtro de praias de mar? (%s)'
-             % (d['kms'][0], d['textos'][0][:60]))
-    if len(falhas) == antes:
-        print('  interior      ✓ a mais perto de Bragança está a %d km' % d['kms'][0])
-finally:
-    c.fechar()
 
-print('\n== 6k. a nota de hoje nas listas ==')
-# Os atalhos, «Mais perto de ti» e as tuas praias dizem a nota de hoje de cada
-# praia (30 nov 2026), e ela tem de ser a MESMA que o cartão dá quando se abre a
-# praia. A tira de favoritos usava a classificarDia do dia inteiro, e o cartão a
-# avaliarDia (a média da manhã e da tarde): às vezes um ponto de diferença, e
-# com o número à vista seria «31» no chip e «32» no cartão. Prova-se ABRINDO
-# cada praia, que é o que a pessoa faz, e com favoritas que NÃO estão abertas —
-# a nota delas vem do pedido da lista, não do cartão.
-_NOTA_CARTAO = r"(document.getElementById('v-dial').textContent.match(/\d+/)||[])[0]||''"
-_FAVS_6K = [  # espalhadas: rio, ilhas, norte e sul — onde as duas contas mais se afastam
-    ('40.3273,-7.6784', 'Praia Fluvial de Loriga'),
-    ('41.0263,-8.2323', 'Adernal da Retorta'),
-    ('37.6462,-7.6521', 'Azenhas do Guadiana'),
-    ('32.6795,-17.1053', 'Praia da Ponta do Sol'),
-    ('33.0246,-16.3796', 'Calheta'),
-    ('37.8167,-25.5484', 'Areal de Santa Bárbara'),
-    ('41.1765,-8.6936', 'Praia de Matosinhos'),
-    ('37.0752,-8.1323', 'Praia da Falésia'),
-]
+# A PRAIA DE RIO escolhe-se pelo campo `m`, que é o que o site usa: o nome engana
+# (a «Praia fluvial do Negrito» é de mar).
+@seccao('3', 'praia de rio (sem dados de mar)')
+def _():
+    f = notas()
+    rio = next(p for p in PRAIAS if not p['m'] and len([1 for q in PRAIAS if q['n'] == p['n']]) == 1)
+    c = novo(1280, 900)
+    d = escolher(c, rio['id'])
+    clicar(c, '#cab-manha')
+    x = c.js("""[[].map.call(document.querySelectorAll('#nums-manha .nums__nome'), function(e){ return e.textContent; }), document.getElementById('v-mare').hidden,
+      __pedidos.filter(function(p){ return /marine/.test(p.u); }).length, document.querySelector('#mapa-tipo [aria-checked="true"]').dataset.tipo]""")
+    ver(d['nota'] == nota(f, rio['id']) and 'Água do mar' not in x[0] and len(x[0]) == 4, '%s: nota %s com %s' % (d['praia'], d['nota'], ', '.join(x[0])),
+        'a praia de rio %s diz %s, com os fatores %s' % (d['praia'], d['nota'], x[0]))
+    ver('Praia de rio' in (d['semMar'] or '') and x[1] and not x[2], 'explica-se («%s»), sem maré e sem pedir o mar' % d['semMar'],
+        'a praia de rio diz «%s», maré escondida %s, pedidos do mar %s' % (d['semMar'], x[1], x[2]))
+    ver(x[3] == 'rio', 'e o mapa passa para as de rio', 'com uma praia de rio aberta, o mapa está em «%s»' % x[3])
+    escrever(c, rio['n'])
+    m = next(y['meta'] for y in sugestoes(c) if y['i'] == rio['i'])
+    ver(' · rio' in m, 'e a procura diz que é de rio («%s»)' % m, 'na procura, %s diz só «%s»' % (rio['n'], m))
 
-def _abrirEComparar(c, quem, nota, cor, onde):
-    """Abre a praia `quem` (a coordenada) e compara o cartão com a nota da lista."""
-    pronto = _esperar(c, "(function(){try{var p=JSON.parse(localStorage.getItem('pm:praia')||'null');"
-                         "return !!(p&&p.id===%s&&document.querySelectorAll('.dia').length>=6);}"
-                         "catch(e){return false;}})()" % json.dumps(quem), 30)
-    if not pronto:
-        semMedida('%s: o cartão de %s não chegou — a Open-Meteo?' % (onde, quem))
-        return None
-    n = c.js(_NOTA_CARTAO)
-    k = c.js("document.body.getAttribute('data-cor')")
-    if str(n) != str(nota) or k != cor:
-        erro('%s: a lista diz %s (%s) e o cartão de %s diz %s (%s)' % (onde, nota, cor, quem, n, k))
-        return False
-    return True
 
-c = novo(390, 844, True)
-try:
-    antes = len(falhas)
-    # (a) Os atalhos: ecrã inicial, sem praia nenhuma aberta.
-    at = _esperar(c, r"""(function(){
-      var b = [...document.querySelectorAll('#atalhos .atalho')];
-      var ok = b.length === 5 && b.every(function(x){
-        var n = x.querySelector('.atalho__nota');
-        return n && /^\d+$/.test(n.textContent) && /atalho--\w+/.test(x.className)
-               && x.querySelector('.atalho__ponto svg'); });
-      return ok ? JSON.stringify(b.map(function(x){ return { id: x.dataset.id,
-        nota: x.querySelector('.atalho__nota').textContent,
-        cor: (x.className.match(/atalho--(\w+)/)||[])[1],
-        lido: x.getAttribute('aria-label') || '' }; })) : ''; })()""", 25)
-    if not at:
-        viva, porque = _apiViva()
-        if viva: erro('os atalhos não ganharam a nota de hoje (nem o ícone) em 25 s')
-        else: semMedida('atalhos sem nota — a Open-Meteo não responde: %s' % porque)
-    else:
-        at = json.loads(at)
-        mal = [a for a in at if not (0 <= int(a['nota']) <= 100) or ('nota ' + a['nota']) not in a['lido']]
-        if mal: erro('atalhos com nota fora de 0–100 ou sem ela no que o leitor de ecrã lê: %s' % mal)
-        # E é a do cartão: abre-se o último (a Rocha) pelo próprio atalho.
-        c.js("document.querySelectorAll('#atalhos .atalho')[4].click()")
-        _abrirEComparar(c, at[4]['id'], at[4]['nota'], at[4]['cor'], 'atalho')
-
-    # (b) «Mais perto de ti», na Nazaré: as seis com nota, e a primeira é a do cartão.
-    c.cmd('Browser.grantPermissions', origin='http://127.0.0.1:%d' % PORTA, permissions=['geolocation'])
-    c.cmd('Emulation.setGeolocationOverride', latitude=39.6010, longitude=-9.0700, accuracy=20)
-    c.js("document.getElementById('perto').click()")
-    pe = _esperar(c, r"""(function(){
-      var s = [...document.querySelectorAll('#sugestoes .sugestao[data-i]')];
-      var ok = s.length === 6 && s.every(function(x){ var n = x.querySelector('.sugestao__nota');
-        return n && /\bnota \d+/.test(n.textContent) && n.querySelector('svg'); });
-      return ok ? JSON.stringify(s.map(function(x){ var n = x.querySelector('.sugestao__nota');
-        return { i: x.dataset.i, nota: (n.textContent.match(/nota (\d+)/)||[])[1],
-                 cor: (n.className.match(/sugestao__nota--(\w+)/)||[])[1] }; })) : ''; })()""", 25)
-    if not pe:
-        viva, porque = _apiViva()
-        if viva: erro('«Mais perto de ti» não ganhou a nota de hoje em 25 s')
-        else: semMedida('«Mais perto de ti» sem nota — a Open-Meteo não responde: %s' % porque)
-    else:
-        pe = json.loads(pe)
-        # A coordenada da escolhida lê-se do `pm:praia` quando o cartão dela chega
-        # — pelo NOME e diferente da anterior: o `pm:praia` ainda tem a Rocha.
-        prev = c.js("(JSON.parse(localStorage.getItem('pm:praia')||'{}').id)||''")
-        nome = c.js("document.querySelector('#sugestoes .sugestao[data-i] .sugestao__nome').textContent")
-        c.js("document.querySelector('#sugestoes .sugestao[data-i]').click()")
-        alvo = _esperar(c, "(function(){try{var p=JSON.parse(localStorage.getItem('pm:praia')||'null');"
-                           "return p&&p.id!==%s&&p.n===%s&&document.querySelectorAll('.dia').length>=6?p.id:'';}"
-                           "catch(e){return '';}})()" % (json.dumps(prev), json.dumps(nome)), 30)
-        if alvo: _abrirEComparar(c, alvo, pe[0]['nota'], pe[0]['cor'], '«Mais perto de ti»')
-        else: semMedida('«Mais perto de ti»: o cartão da primeira não chegou')
-
-    # (c) As tuas praias, com uma praia DE FORA aberta: a nota de cada chip vem do
-    #     pedido da lista. Abre-se cada uma e compara-se com o cartão.
-    favs = [{'id': i, 'n': n} for i, n in _FAVS_6K]
-    c.js("localStorage.setItem('pm:favoritos', %s);"
-         "localStorage.setItem('pm:praia', JSON.stringify({id:'39.5971,-9.0749', n:'Praia da Nazaré'}));"
-         "Object.keys(sessionStorage).forEach(function(k){ sessionStorage.removeItem(k); });"
-         % json.dumps(json.dumps(favs)))
-    c.abrir('http://127.0.0.1:%d/' % PORTA, espera=2.0)
-    ch = _esperar(c, r"""(function(){
-      var f = [...document.querySelectorAll('.fav')];
-      var ok = f.length === %d && f.every(function(x){ var n = x.querySelector('.fav__nota');
-        return n && /^\d+$/.test(n.textContent) && /fav--\w+/.test(x.className); });
-      return ok ? JSON.stringify(f.map(function(x){ return { id: x.dataset.id,
-        nota: x.querySelector('.fav__nota').textContent, cor: (x.className.match(/fav--(\w+)/)||[])[1],
-        lido: x.getAttribute('aria-label') || '' }; })) : ''; })()""" % len(favs), 30)
-    if not ch:
-        viva, porque = _apiViva()
-        if viva: erro('as tuas praias não ganharam a nota de hoje em 30 s')
-        else: semMedida('as tuas praias sem nota — a Open-Meteo não responde: %s' % porque)
-    else:
-        ch = json.loads(ch)
-        # Com uma praia aberta os atalhos estão escondidos, e não pedem nada:
-        # a tira dos favoritos tem de continuar a pintar-se com UM par de pedidos.
-        cheios = c.js("[...document.querySelectorAll('#atalhos .atalho__nota')].filter(function(n){return n.textContent;}).length")
-        if cheios: erro('com uma praia aberta, os atalhos (escondidos) foram buscar a nota: %s cheios' % cheios)
-        sem = [x for x in ch if ('nota ' + x['nota']) not in x['lido']]
-        if sem: erro('chips sem a nota no que o leitor de ecrã lê: %s' % [x['lido'] for x in sem])
-        iguais = 0
-        for x in ch:
-            c.js("document.querySelector('.fav[data-id=%s]').click()" % json.dumps(x['id']))
-            if _abrirEComparar(c, x['id'], x['nota'], x['cor'], 'chip'): iguais += 1
-        print('  as tuas praias  %s %d de %d chips com a nota e a cor do cartão'
-              % ('✓' if iguais == len(ch) else '✗', iguais, len(ch)))
-    if len(falhas) == antes:
-        print('  listas         ✓ atalhos, «Mais perto de ti» e as tuas praias dão a nota do cartão')
-finally:
-    c.fechar()
-
-print('\n== 6h. escolher duas praias seguidas ==')
-# QUEM CHEGA ATRASADO NÃO ESCREVE. Escolher a praia A e, antes de ela chegar,
-# escolher a B: a resposta de A chega por último e escrevia por cima — título
-# de uma praia, números de outra, e o history.replaceState a gravar o endereço
-# errado, que a visita seguinte abre. O mostrarMapa() já tinha a guarda; o
-# escolher() não tinha nenhuma.
-#
-# Atrasa-se o fetch da PRIMEIRA praia com um embrulho ao window.fetch, e não
-# com condições de rede: é preciso atrasar UM pedido e deixar passar o outro,
-# e a emulação do CDP não distingue pedidos.
-c = novo(1280, 900, False)
-try:
-    antes = len(falhas)
-    escolherPraia(c)
-    # O NOME do atalho, e não o texto do botão inteiro: desde 30 nov o botão
-    # leva também a nota de hoje («Barra24»), e «Barra24» não está em «Praia
-    # da Barra».
-    nomes = json.loads(c.js("JSON.stringify([...document.querySelectorAll('.atalho')]"
-                            ".map(function(b){return (b.querySelector('.atalho__nome')||b).textContent.trim();}))"))
-    if len(nomes) < 2:
-        erro('só há %d atalhos — o teste precisa de dois' % len(nomes))
-    else:
-        c.js("""(function(){
-          var of = window.fetch;
-          window.__atrasar = true;
-          window.fetch = function (u, o) {
-            if (window.__atrasar && String(u).indexOf('open-meteo') >= 0) {
-              return new Promise(function (res, rej) {
-                setTimeout(function () { of(u, o).then(res, rej); }, 4000); });
-            }
-            return of(u, o);
-          };})()""")
-        # PELOS NÚMEROS, e não pelo título: o `#v-praia` é escrito a partir de
-        # `praiaActual`, portanto mostra sempre a praia mais recente MESMO
-        # quando os números que estão por baixo são da outra. Um teste ao
-        # título passava com o defeito lá dentro. Guardam-se primeiro as notas
-        # verdadeiras de cada praia, uma de cada vez e sem corrida.
-        tiras = []
-        for i in (0, 1):
-            escolherPraia(c, i)
-            tiras.append(c.js("[...document.querySelectorAll('.dia__nota')]"
-                              ".map(function(x){return x.textContent.trim();}).join('/')"))
-        if tiras[0] == tiras[1]:
-            print('  fora de ordem — as duas praias dão a mesma tira (%s), sem valor hoje' % tiras[0])
-        else:
-            # A CACHE DE SESSÃO TEM DE SAIR, senão não há corrida nenhuma: o
-            # `buscar()` devolve do sessionStorage sem chegar ao fetch, e o
-            # atraso que embrulhámos nunca corre. Custou uma mutação que
-            # passou: gravar as duas tiras acima meteu as duas praias em cache.
-            c.js("""Object.keys(sessionStorage).filter(function(k){
-                   return k.indexOf('pm:c:')===0;}).forEach(function(k){
-                   sessionStorage.removeItem(k);})""")
-            # E agora a corrida: a primeira fica pendurada, a segunda passa logo.
-            c.js("window.__atrasar = true")
-            c.js("document.querySelectorAll('.atalho')[0].click()")
-            time.sleep(.4)
-            c.js("window.__atrasar = false")
-            c.js("document.querySelectorAll('.atalho')[1].click()")
-            time.sleep(9.0)
-            d = json.loads(c.js(r"""JSON.stringify({
-              titulo: (document.getElementById('v-praia')||{}).textContent || '',
-              notas: [...document.querySelectorAll('.dia__nota')].map(function(x){return x.textContent.trim();}).join('/'),
-              caminho: location.pathname,
-              guardada: (function(){try{return JSON.parse(localStorage.getItem('pm:praia')||'{}').n||'';}catch(e){return '';}})()})"""))
-            esperada = nomes[1]
-            # O endereço é a página da praia (desde 28 nov 2026), e lê-se pela
-            # coordenada do atalho no cadeado — o nome do botão é curto
-            # («Barra») e não está no slug de todas.
-            esperadoCaminho = '/%s/' % ID_SLUG.get(
-                c.js("document.querySelectorAll('.atalho')[1].dataset.id"), '?')
-            if d['notas'] == tiras[0]:
-                erro('o cartão diz %r e mostra os NÚMEROS de %r: a resposta atrasada '
-                     'escreveu por cima (tira %s)' % (d['titulo'], nomes[0], d['notas']))
-            elif d['notas'] != tiras[1]:
-                erro('a tira não é de nenhuma das duas praias: %s (esperava %s)'
-                     % (d['notas'], tiras[1]))
-            elif d['caminho'] != esperadoCaminho:
-                erro('o endereço ficou na praia errada: %r (esperava %r), com o cartão em %r'
-                     % (d['caminho'], esperadoCaminho, d['titulo']))
-            elif esperada not in (d['guardada'] or ''):
-                erro('a praia GRAVADA é a errada (%r) — a próxima visita abre nela'
-                     % d['guardada'])
-
-        # E A OUTRA METADE: a praia NOVA falha. O `catch` limpava as avaliações
-        # mas deixava lá os `dias` e os `veredictos` da anterior, e não voltava
-        # a esconder o resultado — ficava o nome da praia nova por cima dos
-        # números, da maré e do mapa da antiga, sem nada no ecrã a dizê-lo. E a
-        # linha da previsão guardada não serve de aviso aqui: isto não é uma
-        # previsão velha DESTA praia, é a previsão de outra.
-        antes2 = len(falhas)
-        escolherPraia(c, 0)
-        antiga = c.js("[...document.querySelectorAll('.dia__nota')]"
-                      ".map(function(x){return x.textContent.trim();}).join('/')")
-        c.js("""(function(){
-          Object.keys(sessionStorage).filter(function(k){return k.indexOf('pm:c:')===0;})
-            .forEach(function(k){sessionStorage.removeItem(k);});
-          Object.keys(localStorage).filter(function(k){return k.indexOf('pm:g:')===0;})
-            .forEach(function(k){localStorage.removeItem(k);});
-          var of = window.fetch;
-          window.fetch = function (u, o) {
-            if (String(u).indexOf('open-meteo') >= 0) return Promise.reject(new Error('teste'));
-            return of(u, o);
-          };})()""")
-        c.js("document.querySelectorAll('.atalho')[1].click()"); time.sleep(4.0)
-        f = json.loads(c.js(r"""JSON.stringify({
-          escondido: !!document.getElementById('resultado').hidden,
-          dias: document.querySelectorAll('.dia').length,
-          notas: [...document.querySelectorAll('.dia__nota')].map(function(x){return x.textContent.trim();}).join('/'),
-          titulo: (document.getElementById('v-praia')||{}).textContent || '',
-          /* a mensagem vive no #procura-estado, que é o `estado` do app.js */
-          aviso: (document.getElementById('procura-estado')||{}).textContent || '',
-          vazio: !document.getElementById('vazio').hidden})"""))
-        if not f['escondido'] and f['notas'] == antiga:
-            erro('a praia nova falhou e ficou no ecrã o cartão da ANTIGA: diz %r com a '
-                 'tira %s' % (f['titulo'], f['notas']))
-        elif not f['escondido'] and f['dias']:
-            erro('a praia nova falhou e o resultado continuou à vista: %s' % f)
-        elif not f['aviso'] and not f['vazio']:
-            erro('a praia nova falhou sem dizer nada a quem está a olhar: %s' % f)
-        if len(falhas) == antes2:
-            print('  falha na nova ✓ o cartão sai do ecrã e diz %r'
-                  % ((f['aviso'] or '(o painel «vazio» à vista)')[:46]))
-
-        # E O TERCEIRO CASO: a praia ANTIGA falha TARDE, com a nova já no ecrã.
-        # Sem guarda de dono no `catch`, esse erro atrasado apagava o cartão de
-        # quem já lá estava — a pessoa escolhe a praia B, vê a resposta, e
-        # segundos depois o ecrã esvazia-se com uma mensagem de erro sobre um
-        # pedido que ela já abandonou.
-        antes3 = len(falhas)
-        c.abrir('http://127.0.0.1:%d/' % PORTA, espera=2.6)
-        # A CACHE E AS RESERVAS TÊM DE SAIR. O `buscar()` só rejeita se não
-        # houver reserva: com uma, cai para ela e o `catch` do escolher() nunca
-        # corre — o pedido «falhado» resolve-se com números guardados. Custou
-        # uma mutação que passou com a guarda fora.
-        c.js("""(function(){
-          Object.keys(sessionStorage).filter(function(k){return k.indexOf('pm:')===0;})
-            .forEach(function(k){sessionStorage.removeItem(k);});
-          Object.keys(localStorage).filter(function(k){return k.indexOf('pm:g:')===0;})
-            .forEach(function(k){localStorage.removeItem(k);});
-          var of = window.fetch;
-          window.__falharAtrasado = false;
-          window.fetch = function (u, o) {
-            if (window.__falharAtrasado && String(u).indexOf('open-meteo') >= 0) {
-              return new Promise(function (res, rej) {
-                setTimeout(function () { rej(new Error('teste')); }, 4500); });
-            }
-            return of(u, o);
-          };})()""")
-        c.js("window.__falharAtrasado = true")
-        c.js("document.querySelectorAll('.atalho')[0].click()")
-        time.sleep(.4)
-        c.js("window.__falharAtrasado = false")
-        c.js("document.querySelectorAll('.atalho')[1].click()")
-        time.sleep(9.0)
-        g = json.loads(c.js(r"""JSON.stringify({
-          escondido: !!document.getElementById('resultado').hidden,
-          dias: document.querySelectorAll('.dia').length,
-          titulo: (document.getElementById('v-praia')||{}).textContent || '',
-          aviso: (document.getElementById('procura-estado')||{}).textContent || ''})"""))
-        if g['escondido'] or not g['dias']:
-            erro('a falha ATRASADA da praia abandonada apagou o cartão da que estava '
-                 'no ecrã: %s' % g)
-        elif g['aviso']:
-            erro('a falha atrasada de um pedido abandonado escreveu um erro por cima '
-                 'de um cartão bom: %r' % g['aviso'])
-        if len(falhas) == antes3:
-            print('  falha atrasada ✓ o erro do pedido abandonado não toca no cartão de %r'
-                  % g['titulo'])
-        # O `esperada` só existe se a corrida chegou a fazer a prova, e há dias
-        # em que as duas praias dão a mesma tira e ela não se faz. Sem esta
-        # guarda a secção rebentava com um NameError e levava consigo o 6f, o
-        # 7 e o 8 — e o resumo, que é o que se lê no fim.
-        if nomes and len(nomes) > 1 and len(falhas) == antes and 'esperada' in dir():
-            print('  fora de ordem ✓ ficou em %r, com o endereço e a memória a condizer'
-                  % esperada)
-finally:
-    c.fechar()
-
-print('\n== 6f. abre sem rede, e não guarda previsão ==')
-# Duas propriedades, e a segunda é mais importante do que a primeira: um site
-# de praia que serve o sol de ontem por baixo de chuva é pior do que um site
-# que não abre. O service worker guarda o ESQUELETO e recusa-se a guardar
-# qualquer coisa que não seja deste domínio.
-# NOTA: corre contra o _site/, e não contra a raiz, porque é lá que o
-# `__VERSAO__` está preenchido pelo gerador.
-import socketserver as _ss, http.server as _hs, threading as _th
-class _Q(_hs.SimpleHTTPRequestHandler):
-    timeout = 20
-    protocol_version = 'HTTP/1.0'
-    def log_message(self, *a): pass
-_P = livre()
-_srv = Servidor(('127.0.0.1', _P),
-                lambda *a, **k: _Q(*a, directory=RAIZ + '/_site', **k))
-_srv.daemon_threads = True
-_th.Thread(target=_srv.serve_forever, daemon=True).start()
-_vivo = True
-c=Chrome(porta=livre())
-try:
-    c.cmd('Emulation.setDeviceMetricsOverride', width=375, height=812, deviceScaleFactor=1, mobile=True)
-    c.abrir('http://127.0.0.1:%d/'%_P, espera=2.6)
-    escolherPraia(c)
-    time.sleep(2.0)
-    d=json.loads(c.js("""(async function(){
-      var r = await navigator.serviceWorker.getRegistration();
-      var ns = await caches.keys(), urls = [];
-      for (const n of ns) { var ca = await caches.open(n);
-        for (const q of await ca.keys()) urls.push(q.url); }
-      return JSON.stringify({activo: !!(r && r.active), caches: ns, urls: urls});})()"""))
-    antes = len(falhas)
-    if not d['activo']: erro('o service worker não ficou activo')
-    if len(d['caches']) != 1:
-        erro('deviam ficar exactamente %d caches e ficaram %s' % (1, d['caches']))
-    intrusos = [u for u in d['urls'] if 'open-meteo' in u or 'praiometro-conta' in u]
-    if intrusos: erro('o service worker guardou PREVISÃO ou CONTA: %s' % intrusos[:3])
-    if len(d['urls']) < 10: erro('só %d ficheiros no esqueleto — falta lá coisa' % len(d['urls']))
-    # A PÁGINA DE UMA PRAIA, como vai para o ar: servida pelo _site/, e através
-    # do service worker. O <head> tem de ser o DELA (canonical, cartão de
-    # partilha, noindex) e a praia tem de abrir.
-    _slugT = ID_SLUG['40.8752,-8.6768']
-    _urlT = 'https://praiometro.pt/%s/' % _slugT
-    c.abrir('http://127.0.0.1:%d/%s/' % (_P, _slugT), espera=3.0)
-    g = json.loads(c.js(r"""JSON.stringify({
-      canonical: (document.querySelector('link[rel=canonical]')||{}).href || '',
-      og: (document.querySelector('meta[property="og:url"]')||{}).content || '',
-      robots: (document.querySelector('meta[name=robots]')||{}).content || '',
-      caixa: (document.getElementById('procura')||{}).value || ''})"""))
-    if g['canonical'] != _urlT or g['og'] != _urlT or g['robots'] != 'noindex, follow':
-        erro('a página gerada /%s/ não traz o <head> dela: %s' % (_slugT, g))
-    elif g['caixa'] != 'Praia do Furadouro':
-        erro('a página gerada /%s/ não abriu a praia: %s' % (_slugT, g))
-    else:
-        print('  página de praia ✓ /%s/ com o canonical e o cartão dela, e noindex' % _slugT)
-    # E agora sem rede. O `setCacheDisabled` NÃO é decoração: sem ele, a cache
-    # HTTP do próprio Chrome serve a página e o teste passa mesmo com o service
-    # worker partido — medido. Desligada, o que responde é só este código.
-    c.cmd('Network.enable')
-    c.cmd('Network.setCacheDisabled', cacheDisabled=True)
-    c.cmd('Network.emulateNetworkConditions', offline=True, latency=0,
-          downloadThroughput=0, uploadThroughput=0)
-    time.sleep(.5)
-    c.abrir('http://127.0.0.1:%d/'%_P, espera=4.0)
-    e=json.loads(c.js(r"""JSON.stringify({
-      atalhos: document.querySelectorAll('.atalho').length,
-      procura: !!document.getElementById('procura'),
-      fundo: getComputedStyle(document.body).backgroundColor,
-      erro: document.body.innerText.indexOf('ERR_') >= 0})"""))
-    if e['erro'] or not e['procura'] or not e['atalhos']:
-        erro('sem rede o site não abriu: %s' % e)
-    if e['fundo'] in ('rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)'):
-        erro('sem rede o site abriu SEM ESTILO (fundo %s) — o CSS não veio da cache' % e['fundo'])
-    if len(falhas) == antes:
-        print('  offline       ✓ abre sem rede, com estilo, %d atalhos e a procura' % e['atalhos'])
-        print('  sem previsão  ✓ %d ficheiros no esqueleto, zero da Open-Meteo ou da conta' % len(d['urls']))
-
-    # E UMA PÁGINA DE PRAIA, sem rede. O service worker não as guarda (são
-    # 1309): serve a entrada, e o app.js lê a praia do caminho. Quem guardou
-    # /praia-do-furadouro/ no ecrã principal tem de a abrir na areia.
-    antes = len(falhas)
-    c.abrir('http://127.0.0.1:%d/%s/' % (_P, _slugT), espera=4.0)
-    o = json.loads(c.js(r"""JSON.stringify({caminho: location.pathname,
-      caixa: (document.getElementById('procura')||{}).value || '',
-      erro: document.body.innerText.indexOf('ERR_') >= 0})"""))
-    if o['erro'] or o['caixa'] != 'Praia do Furadouro' or o['caminho'] != '/%s/' % _slugT:
-        erro('sem rede, /%s/ não abriu a praia: %s' % (_slugT, o))
-    if len(falhas) == antes:
-        print('  praia offline ✓ /%s/ abre sem rede, com a praia na caixa' % _slugT)
-
-    # NA AREIA, HORAS DEPOIS. O sessionStorage é por separador e sobrevive a um
-    # recarregar; horas depois, num telemóvel, já não existe. É esse o caso que
-    # interessa: a previsão vem da reserva no localStorage, e AÍ tem de dizer
-    # de que horas é. Um número velho servido como novo é a pior coisa que este
-    # site pode fazer, pior do que não abrir.
-    antes = len(falhas)
-    c.cmd('Network.emulateNetworkConditions', offline=False, latency=0,
-          downloadThroughput=-1, uploadThroughput=-1)
-    c.cmd('Network.setCacheDisabled', cacheDisabled=False)
-    time.sleep(.4)
-    # COM FAVORITOS, que é como a maior parte das pessoas anda. Esta secção
-    # corria num perfil VAZIO, e era por isso que passava: o desenho das cores
-    # dos favoritos usa o mesmo `buscar()` e arranca DEPOIS, portanto a poda da
-    # reserva — que ficava com as duas entradas mais recentes do relógio —
-    # deitava sempre fora a previsão da praia que se está a ver. Medido: com
-    # dois favoritos, offline dava ecrã vazio; sem favoritos, funcionava. O
-    # cenário da reserva é justamente quem anda com o site na praia.
-    c.abrir('http://127.0.0.1:%d/'%_P, espera=3.0)
-    escolherPraia(c)
-    def marcarFavorito():
-        """Carrega na estrela e CONFIRMA que ficou marcada.
-
-        O clique cego dava «só marcou 1»: num runner a estrela pode ainda não
-        estar desenhada quando se lhe toca, e o teste acusava a reserva de um
-        defeito que era dele."""
-        for _ in range(12):
-            try:
-                if c.js("document.getElementById('v-estrela').getAttribute('aria-pressed')") == 'true':
-                    return True
-                c.js("var e=document.getElementById('v-estrela'); if(e) e.click()")
-            except Exception:
-                pass
-            time.sleep(.4)
-        return False
-
-    marcarFavorito()
-    escolherPraia(c, 1)          # e não um clique com uma espera fixa
-    marcarFavorito()
-    favs = c.js("JSON.parse(localStorage.getItem('pm:favoritos')||'[]').length")
-    if int(favs or 0) < 2:
-        erro('o teste da reserva precisa de 2 favoritos e só marcou %s' % favs)
-    c.abrir('http://127.0.0.1:%d/'%_P, espera=3.0)
-    escolherPraia(c)
-    guardadas = int(c.js("Object.keys(localStorage).filter(function(k){"
-                         "return k.indexOf('pm:g:')===0;}).length"))
-    # E TÊM DE SER DA PRAIA QUE SE ESTÁ A VER, não das dos favoritos.
-    coords = json.loads(c.js(r"""JSON.stringify((function(){
-      var c = {}; Object.keys(localStorage).forEach(function(k){
-        if (k.indexOf('pm:g:') !== 0) return;
-        var m = /latitude=([-\d.]+)/.exec(k); if (m) c[m[1]] = 1; });
-      return Object.keys(c);})())"""))
-    if len(coords) > 1:
-        erro('a reserva tem previsão de %d praias diferentes (%s) — devia ter só a '
-             'que está no ecrã' % (len(coords), coords))
-    visivelComRede = c.js("document.getElementById('v-antiga').hidden ? 0 : 1")
-    if not guardadas: erro('a previsão não ficou guardada na reserva')
-    if visivelComRede: erro('COM rede o cartão diz que a previsão é guardada — só pode dizer sem rede')
+@seccao('4', 'as tuas praias')
+def _():
+    f = notas()
+    c = novo(375, 812)
+    escolher(c, FURADOURO)
+    _FAV = r"""(function(){ var e = document.getElementById('v-estrela'); return {marcada: e.getAttribute('aria-pressed'), texto: document.getElementById('v-estrela-texto').textContent,
+      vista: !document.getElementById('favoritos').hidden, guardado: localStorage.getItem('pm:favoritos'),
+      tira: [].map.call(document.querySelectorAll('.fav'), function(b){ var p = b.querySelector('.pas'); return {id: b.dataset.id, nome: b.querySelector('.fav__nome').textContent, nota: p.textContent,
+        cor: (p.className.match(/pas--(\w+)/) || [])[1] || null, lido: b.getAttribute('aria-label'), aberta: b.getAttribute('aria-current')}; })}; })()"""
+    ver(c.js(_FAV)['marcada'] == 'false' and not c.js(_FAV)['vista'], 'sem praias guardadas não há tira', 'antes de marcar: %s' % c.js(_FAV))
+    clicar(c, '#v-estrela')
+    d = c.js(_FAV)
+    n = nota(f, FURADOURO)
+    ver(d['marcada'] == 'true' and d['texto'] == 'Guardada' and d['vista'] and len(d['tira']) == 1 and d['tira'][0]['aberta'] == 'true',
+        'a estrela guarda-a, e ela aparece nas tuas praias', 'depois da estrela: %s' % d)
+    # A chave é a coordenada: há 50 nomes repetidos no ficheiro.
+    ver([x['id'] for x in json.loads(d['guardado'])] == [FURADOURO], 'guardada pela coordenada, e não pelo nome', 'ficou guardado %s' % d['guardado'])
+    # A cor não chega (WCAG 1.4.1): vai com o número e com a palavra dita.
+    t = d['tira'][0]
+    ver(t['nota'] == str(n) and t['cor'] == cor(n) and t['lido'].endswith('%s, nota %d' % (palavra(f, FURADOURO).lower(), n)), 'com a cor, o número e a palavra: «%s»' % t['lido'],
+        'a pastilha da tira diz %s, e a nota é %s (%s)' % (t, n, cor(n)))
+    # Recarregar sem o ficheiro das notas: a tira pinta-se à mesma, e nenhuma
+    # previsão se pede duas vezes.
+    escolher(c, NAZARE)
+    clicar(c, '#v-estrela')
     c.js("sessionStorage.clear()")
-    c.cmd('Network.setCacheDisabled', cacheDisabled=True)
-    c.cmd('Network.emulateNetworkConditions', offline=True, latency=0,
-          downloadThroughput=0, uploadThroughput=0)
-    time.sleep(.4)
-    c.abrir('http://127.0.0.1:%d/'%_P, espera=5.0); time.sleep(3.5)
-    a2=json.loads(c.js(r"""JSON.stringify({
-      blocos: document.querySelectorAll('.bloco').length,
-      /* num dia VETADO não há nota nenhuma — a previsão mostra-se por
-         palavras. Pedir a nota fazia esta guarda depender do tempo que
-         estivesse a fazer no dia em que ela corresse, e num dia de chuva a
-         sério chumbava sem haver defeito nenhum. */
-      palavras: [...document.querySelectorAll('.bloco__palavra')]
-                  .map(function(x){return x.textContent.trim();}).filter(Boolean).length,
-      nota: (document.querySelector('.bloco__nota')||{}).textContent || '',
-      antiga: document.getElementById('v-antiga').hidden ? ''
-              : document.getElementById('v-antiga').textContent})"""))
-    if a2['blocos'] != 2 or a2['palavras'] != 2:
-        erro('sem rede e com reserva, o cartão não mostrou a previsão: %s' % a2)
-    elif not a2['antiga']:
-        erro('MOSTROU A PREVISÃO SEM DIZER QUE É VELHA — %s de nota, sem aviso nenhum' % a2['nota'])
-    elif not re.search(r'\d+h\d\d', a2['antiga']):
-        erro('o aviso não diz a HORA a que a previsão foi buscada: %r' % a2['antiga'])
-    if len(falhas) == antes:
-        print('  na areia      ✓ %r' % a2['antiga'])
+    notas(None)
+    ir(c, '/')
+    cartao(c, NAZARE)
+    esperar(c, "[].every.call(document.querySelectorAll('.fav .pas'), function(p){ return p.textContent; })", 8)
+    d, p = c.js(_FAV), c.js('__pedidos')
+    ver({x['id']: x['nota'] for x in d['tira']} == {i: str(nota(f, i)) for i in (FURADOURO, NAZARE)}, 'sem o ficheiro das notas, a tira tem as notas à mesma',
+        'sem o ficheiro das notas a tira diz %s' % d['tira'])
+    ver(len(p) <= 4 and len({x['u'] for x in p}) == len(p), 'com %d pedidos à Open-Meteo, e nenhum repetido' % len(p), 'para um cartão e duas guardadas fizeram-se os pedidos %s' % p)
+    clicar(c, '.fav[data-id="%s"]' % FURADOURO)
+    d = cartao(c, FURADOURO)
+    ver([x['aberta'] for x in c.js(_FAV)['tira'] if x['id'] == FURADOURO] == ['true'], 'tocar numa abre-a, e ela fica marcada', 'a tira, depois de abrir o Furadouro: %s' % c.js(_FAV))
+    for i in (FURADOURO, NAZARE):
+        if ler(c)['guardada'] != i:
+            clicar(c, '.fav[data-id="%s"]' % i)
+            cartao(c, i)
+        clicar(c, '#v-estrela')
+    d = c.js(_FAV)
+    ver(d['marcada'] == 'false' and not d['vista'] and d['guardado'] == '[]', 'desmarcar tira-as, e a tira desaparece', 'depois de desmarcar: %s' % d)
 
-    # A ENTRADA NÃO SE ENVENENA. Esta secção só navegava para `/`, e por isso
-    # nunca podia ver o defeito: o ramo da navegação do sw.js gravava QUALQUER
-    # página debaixo da chave `/`, e sem olhar ao `r.ok`. Visitar um hub pelo
-    # rodapé passava a ser a página de entrada da aplicação instalada, que
-    # arranca em `start_url: "/"`.
-    #
-    # E o servidor tem de morrer A SÉRIO. Com `emulateNetworkConditions` o
-    # fetch do PRÓPRIO service worker continua a chegar ao localhost — ele
-    # corre noutro alvo, que este comando não apanha — e a cache repara-se
-    # sozinha a meio do teste. Já mediu offline com o servidor vivo e passou.
-    antes = len(falhas)
-    c.cmd('Network.emulateNetworkConditions', offline=False, latency=0,
-          downloadThroughput=-1, uploadThroughput=-1)
-    c.cmd('Network.setCacheDisabled', cacheDisabled=False)
-    time.sleep(.4)
-    c.abrir('http://127.0.0.1:%d/praias/norte/' % _P, espera=3.0)
-    hub = c.js("document.title")
-    c.abrir('http://127.0.0.1:%d/nao-existe-de-todo' % _P, espera=2.0)
-    # `shutdown()` pára de servir mas NÃO fecha o socket: a porta continua
-    # aberta, o SO aceita a ligação e ninguém responde — o pedido fica
-    # pendurado em vez de falhar, e a navegação nunca volta. Tem de fechar.
-    _srv.shutdown(); _srv.server_close(); _vivo = False
-    time.sleep(.8)
-    c.cmd('Network.setCacheDisabled', cacheDisabled=True)
-    c.abrir('http://127.0.0.1:%d/' % _P, espera=4.0)
-    ent = json.loads(c.js(r"""JSON.stringify({
-      titulo: document.title,
-      procura: !!document.getElementById('procura'),
-      atalhos: document.querySelectorAll('.atalho').length,
-      h1: (document.querySelector('h1')||{}).textContent || ''})"""))
-    if not ent['procura'] or not ent['atalhos']:
-        erro('a entrada offline foi envenenada: `/` abriu %r (procura=%s, %s atalhos) '
-             'depois de se visitar %r' % (ent['titulo'], ent['procura'], ent['atalhos'], hub))
-    elif ent['titulo'] == hub:
-        erro('a entrada offline é a página do hub: %r' % ent['titulo'])
-    if len(falhas) == antes:
-        print('  entrada       ✓ `/` continua a entrada depois de visitar %r e um 404'
-              % (hub[:34] + ('…' if len(hub) > 34 else '')))
-finally:
-    c.fechar()
-    if _vivo: _srv.shutdown(); _srv.server_close()
 
-print('\n== 7. sem JavaScript ==')
-c=Chrome(porta=livre())
-try:
-    c.cmd('Emulation.setScriptExecutionDisabled', value=True)
-    c.cmd('Emulation.setDeviceMetricsOverride',width=375,height=812,deviceScaleFactor=1,mobile=True)
-    c.abrir('http://127.0.0.1:%d/'%PORTA, espera=2.4)
-    doc=c.cmd('DOM.getDocument', depth=-1)
-    html=c.cmd('DOM.getOuterHTML', nodeId=doc['root']['nodeId'])['outerHTML']
-    tem_aviso = 'bandeira' in html.lower()
-    # A explicação do modelo saiu da entrada a 6 de Agosto de 2026 e vive em
-    # /metodologia/. O que a entrada tem de ter, sem JavaScript, é o CAMINHO
-    # para lá — senão quem não corre JS fica sem forma de lá chegar.
-    tem_caminho = '/metodologia/' in html
-    print('  aviso das bandeiras presente :', tem_aviso)
-    print('  caminho para /metodologia/   :', tem_caminho)
-    if not tem_aviso: erro('sem JS: falta o aviso das bandeiras')
-    if not tem_caminho: erro('sem JS: a entrada não tem ligação para /metodologia/')
+# =========================================================================
+# A CONTA é outro Worker (a pasta conta/), e aqui não se fala com ele: prova-se o
+# que o site faz. Com sessão, a conta aponta para uma porta morta (`pm:api`, que
+# só vale em localhost): uma falha de rede não pode fechar a sessão de ninguém.
+API_MORTA = 'http://127.0.0.1:9'
 
-    # e a própria /metodologia/ tem de abrir sem JavaScript nenhum
-    c.abrir('http://127.0.0.1:%d/metodologia/'%PORTA, espera=1.6)
-    doc2=c.cmd('DOM.getDocument', depth=-1)
-    m=c.cmd('DOM.getOuterHTML', nodeId=doc2['root']['nodeId'])['outerHTML']
-    tem_pesos = '34' in m and 'Vento' in m
-    print('  /metodologia/ sem JS         :', tem_pesos)
-    if not tem_pesos: erro('sem JS: a /metodologia/ não mostra os pesos')
-finally: c.fechar()
 
-print('\n== 8. SEO: o que não pode desfazer-se sozinho ==')
-# Isto não testa o site: testa os ficheiros. São correcções de higiene que uma
-# refactorização distraída desfaz sem partir nada de visível — e que só se
-# dariam por elas meses depois, no Search Console.
-#
-# NOTA: três verificações não cabem aqui e vivem em `verificar_producao()`, mais
-# abaixo. O `python3 -m http.server` serve TUDO; é o Jekyll do GitHub Pages que
-# esconde o /MODELO.md e a pasta _source, e o Jekyll só corre lá.
-import re as _re
-_ler = lambda n: open(os.path.join(RAIZ, n), encoding='utf-8').read()
-# Os comentários deste projecto explicam o que ficou para trás e por isso citam
-# o domínio antigo e nomes de etiquetas. Uma asserção que tropeça na prosa que
-# a explica não vale nada — o que conta é o que o browser recebe.
-_sem_comentarios = lambda n: _re.sub(r'<!--.*?-->', '', _ler(n), flags=_re.S)
+def sessao(fornecedor='google', email='a@b.pt', nome='Zé Teste'):
+    return "localStorage.setItem('pm:api', '%s'); localStorage.setItem('pm:sessao', %s);" % (API_MORTA, json.dumps(json.dumps(
+        {'token': 'TOKENDEENSAIOcomQUARENTAeTRESletras_abcdefg', 'id': '00000000-0000-4000-8000-000000000009',
+         'fornecedor': fornecedor, 'email': email, 'nome': nome})))
 
-for nome in ('robots.txt', 'sitemap.xml', '404.html', '_config.yml'):
-    if not os.path.exists(os.path.join(RAIZ, nome)):
-        erro('falta o ficheiro %s' % nome)
-    else:
-        print('  %-18s ✓ existe' % nome)
 
-for pagina, esperado in (('index.html', 'https://praiometro.pt/'),
-                         ('privacidade.html', 'https://praiometro.pt/privacidade.html'),
-                         ('metodologia/index.html', 'https://praiometro.pt/metodologia/'),
-                         ('nortada/index.html', 'https://praiometro.pt/nortada/'),
-                         ('praias/index.html', 'https://praiometro.pt/praias/'),
-                         ('praias/centro/index.html', 'https://praiometro.pt/praias/centro/')):
-    h = _sem_comentarios(pagina)
-    m = _re.search(r'<link rel="canonical" href="([^"]+)"', h)
-    if not m:
-        erro('%s sem canonical' % pagina)
-    elif m.group(1) != esperado:
-        erro('%s: canonical é %s, esperado %s' % (pagina, m.group(1), esperado))
-    else:
-        print('  %-18s ✓ canonical %s' % (pagina, m.group(1)))
-    # A imagem de partilha tem de estar no domínio novo: os robôs do WhatsApp e
-    # do LinkedIn não seguem o 301 do renatovalente5.github.io para a ir buscar.
-    for og in _re.findall(r'<meta property="og:image" content="([^"]+)"', h):
-        if not og.startswith('https://praiometro.pt/'):
-            erro('%s: og:image fora do domínio — %s' % (pagina, og))
-    if 'renatovalente5.github.io' in h:
-        erro('%s ainda aponta para o domínio antigo' % pagina)
+_CONTA = r"""(function(){ var $ = function(i){ return document.getElementById(i); }, v = function(e){ return !!e.getClientRects().length; };
+  return {entrar: v($('conta-entrar')), menu: v($('conta-menu')), letra: $('conta-inicial').textContent, silhueta: document.querySelectorAll('#conta-inicial svg[data-silhueta]').length,
+    nome: $('conta-nome').textContent, email: $('conta-email').textContent, rotulo: document.querySelector('#conta-menu summary').getAttribute('aria-label'), ativa: Conta.activa(),
+    disponivel: Conta.disponivel(), pedidos: performance.getEntriesByType('resource').filter(function(r){ return /praiometro-conta|127\.0\.0\.1:9\//.test(r.name); }).length,
+    guardada: localStorage.getItem('pm:sessao'), erro: $('conta-erro').hidden ? '' : $('conta-erro').textContent, aberto: $('conta-entrar').open}; })()"""
 
-# Caminhos relativos numa página que vai ser servida a partir de /<slug>/
-# apontam para o sítio errado. Já não pode haver nenhum.
-for pagina in ('index.html', 'privacidade.html', '404.html',
-               'metodologia/index.html', 'nortada/index.html',
-               'praias/index.html', 'praias/centro/index.html'):
-    maus = _re.findall(r'(?:href|src)="(?!https?:|/|#|mailto:|data:)([^"]+)"', _sem_comentarios(pagina))
-    if maus:
-        erro('%s com caminhos relativos: %s' % (pagina, maus))
-    else:
-        print('  %-18s ✓ sem caminhos relativos' % pagina)
 
-# O href do preload e o argumento do fetch têm de ser iguais LETRA A LETRA.
-# Se divergirem, o preload é descartado e o ficheiro é descarregado duas vezes.
-pre = _re.search(r'<link rel="preload" href="([^"]+)"[^>]*as="fetch"([^>]*)>', _sem_comentarios('index.html'))
-fet = _re.search(r"fetch\('([^']+praias\.json)'\)", _ler('assets/js/app.js'))
-if not pre or not fet:
-    erro('não encontrei o par preload/fetch do praias.json')
-elif pre.group(1) != fet.group(1):
-    erro('preload (%s) != fetch (%s)' % (pre.group(1), fet.group(1)))
-elif 'crossorigin' not in pre.group(2):
-    erro('o preload do praias.json não tem crossorigin — vem duas vezes')
-else:
-    print('  preload/fetch      ✓ %s, com crossorigin' % pre.group(1))
+@seccao('5', 'conta')
+def _():
+    notas()
+    c = novo(375, 812)
+    d = c.js(_CONTA)
+    ver(d['entrar'] and d['disponivel'] and not d['menu'] and not d['ativa'] and not d['pedidos'], 'sem sessão: «Entrar» à vista, e nem um pedido à conta',
+        'sem sessão a conta está assim: %s' % d)
+    clicar(c, '#conta-entrar summary')
+    b = c.js("""[].map.call(document.querySelectorAll('#conta-entrar [data-entrar]'), function(b){ var r = b.getBoundingClientRect();
+      return [b.dataset.entrar, Math.round(r.height), Math.round(r.width), b.textContent.trim()]; })""")
+    ver([x[0] for x in b] == ['apple', 'google'] and min(x[1] for x in b) >= 44 and b[0][1:3] == b[1][1:3] and 'Apple' in b[0][3] and 'Google' in b[1][3],
+        'os dois botões, Apple e Google, do mesmo tamanho (%d px de altura)' % b[0][1], 'os botões de entrar: %s' % b)
 
-# Todas as URLs do sitemap têm de responder.
-mapa = _ler('sitemap.xml')
-for loc in _re.findall(r'<loc>([^<]+)</loc>', mapa):
-    caminho = loc.replace('https://praiometro.pt', '') or '/'
-    alvo = 'index.html' if caminho == '/' else caminho.lstrip('/')
-    if alvo.endswith('/'): alvo += 'index.html'
-    if not os.path.exists(os.path.join(RAIZ, alvo)):
-        erro('sitemap aponta para %s, que não existe' % loc)
-    else:
-        print('  sitemap            ✓ %s' % loc)
-if 'https://praiometro.pt/sitemap.xml' not in _ler('robots.txt'):
-    erro('o robots.txt não indica o sitemap')
+    # Com sessão a caixa troca por completo. A letra é a do EMAIL, e a Apple, que
+    # não dá nome, mostra-o por extenso; sem email nenhum, uma silhueta.
+    for f, email, nome, esp in (('google', 'a@b.pt', 'Zé Teste', ('A', 0, 'Zé Teste', 'a@b.pt')),
+                                ('apple', 'x7k2@privaterelay.appleid.com', '', ('X', 0, 'x7k2@privaterelay.appleid.com', '')),
+                                ('apple', '', '', ('', 1, 'Conta Apple', ''))):
+        c.js(sessao(f, email, nome))
+        ir(c, '/')
+        d = c.js(_CONTA)
+        ver(not d['entrar'] and d['menu'] and d['ativa'] and (d['letra'], d['silhueta'], d['nome'], d['email']) == esp and d['rotulo'] == 'A tua conta: ' + esp[2],
+            'com sessão (%s, %s): «%s» no círculo, e a conta inalcançável não a fecha' % (f, email or 'sem email', d['letra'] or 'silhueta'),
+            'com sessão (%s, %s) a conta está assim: %s' % (f, email, d))
+    # Uma sessão do tempo do Supabase já não abre nada, e sai.
+    c.js("localStorage.setItem('pm:sessao', JSON.stringify({access_token: 'x', refresh_token: 'y', expira: 4102444800000, id: '0', email: 'a@b.pt', nome: 'Z'}))")
+    ir(c, '/')
+    d = c.js(_CONTA)
+    ver(not d['ativa'] and d['guardada'] is None and d['entrar'], 'uma sessão do tempo do Supabase sai sozinha', 'a sessão do Supabase ficou: %s' % d)
 
-# AS PÁGINAS DE PRAIA (geradas no _site/, uma por praia, desde 28 nov 2026).
-# Nascem fora do Google: `noindex, follow` E fora do sitemap, as duas metades
-# juntas, como a privacidade. O canonical de cada uma é ela própria — se uma
-# troca do gerador falhasse e ficasse o da entrada, eram 1309 páginas a dizer
-# ao Google que são a página inicial. E só o <head> muda: o corpo é o da
-# entrada, letra a letra.
-_SITE = os.path.join(RAIZ, '_site')
-if not os.path.isdir(_SITE):
-    erro('falta o _site/ — correr `node _build/gerar.js` antes da bateria')
-else:
-    _ent = open(os.path.join(_SITE, 'index.html'), encoding='utf-8').read()
-    _corpo = _ent[_ent.index('</head>'):]
-    _maus, _n = [], 0
-    for _slug in SLUG_ID:
-        _f = os.path.join(_SITE, _slug, 'index.html')
-        if not os.path.exists(_f):
-            _maus.append('%s: não foi gerada' % _slug); continue
-        _h = open(_f, encoding='utf-8').read(); _n += 1
-        _u = 'https://praiometro.pt/%s/' % _slug
-        if _h.count('<link rel="canonical" href="%s" />' % _u) != 1 or 'rel="canonical" href="https://praiometro.pt/"' in _h:
-            _maus.append('%s: canonical' % _slug)
-        elif _h.count('<meta property="og:url" content="%s" />' % _u) != 1:
-            _maus.append('%s: og:url' % _slug)
-        elif _h.count('<meta name="robots" content="noindex, follow" />') != 1:
-            _maus.append('%s: sem noindex, follow' % _slug)
-        elif _h[_h.index('</head>'):] != _corpo:
-            _maus.append('%s: o corpo não é o da entrada' % _slug)
-    _noMapa = [l for l in _re.findall(r'<loc>([^<]+)</loc>', mapa)
-               if l.replace('https://praiometro.pt/', '').strip('/') in SLUG_ID]
-    if _maus:
-        erro('%d páginas de praia com defeito: %s' % (len(_maus), _maus[:4]))
-    elif _noMapa:
-        erro('páginas de praia no sitemap, e com noindex — sinais ao contrário: %s' % _noMapa[:3])
-    else:
-        print('  páginas de praia   ✓ %d, cada uma com o seu canonical, noindex, follow, '
-              'fora do sitemap, e o corpo da entrada' % _n)
+    # A IDA: carrega-se no botão e lê-se para onde o browser quis ir. Sem rede, e
+    # é de propósito: a prova está no endereço pedido, e não se incomoda ninguém.
+    volta = _up.quote(BASE + '/', safe='')
+    for f, inicio, partes in (
+            ('google', 'https://accounts.google.com/o/oauth2/v2/auth?',
+             ['client_id=386144876229-8sfn5rv0fdp3622l760nqkrg5jvouggq.apps.googleusercontent.com', 'redirect_uri=' + volta,
+              'response_type=id_token', 'scope=openid%20email%20profile']),
+            # A Apple, com o email pedido, responde por POST: volta à conta, que
+            # devolve ao site com o token no fragmento.
+            ('apple', 'https://appleid.apple.com/auth/authorize?',
+             ['client_id=pt.praiometro.site', 'redirect_uri=https%3A%2F%2Fpraiometro-conta.renato-lima-valente-dcb.workers.dev%2Fentrar%2Fapple',
+              'response_type=code%20id_token', 'response_mode=form_post', 'scope=email'])):
+        # A ida anterior acabou numa página de erro do Chrome, que não tem armazenamento.
+        ir(c, '/privacidade.html', "!window.__velha && document.readyState === 'complete'")
+        c.js("localStorage.clear(); sessionStorage.clear()")
+        ir(c, '/praia-de-carcavelos/')
+        c.documentos[:] = []
+        clicar(c, '#conta-entrar summary')
+        c.cmd('Network.emulateNetworkConditions', offline=True, latency=0, downloadThroughput=0, uploadThroughput=0)
+        mala = json.loads(c.js("document.querySelector('[data-entrar=%s]').click(), sessionStorage.getItem('pm:entrada') || 'null'" % f))
+        for _i in range(100):
+            time.sleep(.1)
+            c.cmd('Runtime.evaluate', expression='1')       # traz os eventos que chegaram
+            if any(u.startswith('https://') for u in c.documentos):
+                break
+        c.cmd('Network.emulateNetworkConditions', offline=False, latency=0, downloadThroughput=-1, uploadThroughput=-1)
+        foi = next((u for u in c.documentos if u.startswith('https://')), 'nada')
+        ver(mala and mala.get('fornecedor') == f and len(mala.get('nonce', '')) >= 40 and len(mala.get('estado', '')) >= 24 and mala.get('volta') == '/praia-de-carcavelos/'
+            and foi.startswith(inicio) and all(p in foi for p in partes + ['nonce=' + mala['nonce'], 'state=' + mala['estado']]),
+            '«Entrar» com %s vai para %s, com a mala guardada' % (f, inicio.split('?')[0]), 'a entrada com %s: mala %s, endereço %s' % (f, mala, foi[:300]))
 
-    # OS ENDEREÇOS ANTIGOS, no ficheiro que vai para o ar (desde 30 nov 2026):
-    # cada antigo do cadeado tem as duas regras (com e sem a barra) a apontar
-    # para a página de hoje, e nenhum tem página própria — a Cloudflare dá
-    # sempre razão ao _redirects, e uma página atrás de um 301 ficava
-    # inalcançável sem erro nenhum à vista.
-    _esp = {}
-    for _v in _cadeado.values():
-        for _a in _v.get('antigos', []):
-            _esp['/%s/' % _a] = ('/%s/' % _v['slug'], 301)
-            _esp['/%s' % _a] = ('/%s/' % _v['slug'], 301)
-    _malR = []
-    if REENCAMINHAR != _esp:
-        _malR.append('o _redirects não diz o que o cadeado diz (%d regras, o cadeado pede %d)'
-                     % (len(REENCAMINHAR), len(_esp)))
-    for _src, (_dst, _cod) in REENCAMINHAR.items():
-        if os.path.exists(os.path.join(_SITE, _src.strip('/'), 'index.html')):
-            _malR.append('%s tem página e reencaminha' % _src)
-        if not os.path.exists(os.path.join(_SITE, _dst.strip('/'), 'index.html')):
-            _malR.append('%s leva a %s, que não tem página' % (_src, _dst))
-    if _malR:
-        erro('endereços antigos: %s' % _malR[:4])
-    else:
-        print('  endereços antigos  ✓ %d, cada um com um 301 para uma página que existe, '
-              'e nenhum por cima de uma' % (len(_esp) // 2))
-
-# A privacidade está fora do Google de propósito. As duas metades desta decisão
-# têm de andar sempre juntas: `noindex` na página E fora do sitemap. Só uma
-# delas é um sinal contraditório, e o Search Console acusa-o como erro.
-_priv = _sem_comentarios('privacidade.html')
-_m = _re.search(r'<meta name="robots" content="([^"]*)"', _priv)
-_robots = _m.group(1) if _m else ''
-# Por directiva, e não por substring: «nofollow» contém «follow», e um
-# `in` ingénuo dava o teste por passado com o sinal exactamente ao contrário.
-_directivas = [d.strip().lower() for d in _robots.split(',')]
-_tem_noindex = 'noindex' in _directivas
-# Os <loc>, e não o texto do ficheiro: o comentário deste sitemap explica
-# porque é que a privacidade saiu de lá, e a palavra aparece nele.
-_no_mapa = any('privacidade' in loc for loc in _re.findall(r'<loc>([^<]+)</loc>', mapa))
-
-if _tem_noindex and _no_mapa:
-    erro('privacidade.html tem noindex E está no sitemap — sinais ao contrário')
-elif not _tem_noindex and not _no_mapa:
-    erro('privacidade.html perdeu o noindex mas continua fora do sitemap — falta uma das metades')
-elif _tem_noindex:
-    if 'follow' not in _directivas:
-        erro('o noindex da privacidade não diz `follow` — deixa de passar as ligações para a app')
-    else:
-        print('  privacidade.html   ✓ noindex, follow, e fora do sitemap')
-else:
-    print('  privacidade.html   ✓ indexável e no sitemap')
-
-# Um <h1> e um só, e nada de <h2>/<h3> antes dele. Os diálogos da conta
-# estavam dentro do <header>, e punham lá cinco.
-h = _sem_comentarios('index.html')
-if h.count('<h1') != 1:
-    erro('index.html tem %d <h1>' % h.count('<h1'))
-elif _re.search(r'<h[23]', h[:h.index('<h1')]):
-    erro('index.html tem um <h2> ou <h3> antes do <h1>')
-else:
-    print('  index.html         ✓ um <h1>, e nada de <h2>/<h3> antes dele')
-
-# E NENHUMA PÁGINA SALTA UM NÍVEL DE CABEÇALHO. Os sete hubs de região iam de
-# <h1> para <h3> sem <h2> pelo meio — 188 <h3> órfãos, e a única <h3> do
-# gerador era essa. Todas as outras páginas do site estavam certas, portanto
-# era excepção de um gerador e não convenção: exactamente o tipo de coisa que
-# ninguém vê a olho e que um leitor de ecrã anuncia como estrutura partida.
-# Vale para o site inteiro, e não só para a entrada.
-# AS PASTAS QUE NÃO SÃO O SITE, as mesmas três vezes. A `movel/` é a app do
-# iPhone e do Android: o _build/gerar.js não a publica, e o `expo export` deixa
-# lá um movel/dist/index.html que não é página do site nenhuma — contá-lo aqui
-# era acusar o site de uma página que ninguém consegue abrir.
-_FORA_DO_SITE = ('/_site', '/_source', '/_build', '/.git', '/node_modules', '/movel')
-antes = len(falhas)
-_vistas = 0
-for _dir, _subs, _fich in os.walk(RAIZ):
-    if any(x in _dir for x in _FORA_DO_SITE):
-        continue
-    for _f in sorted(_fich):
-        if not _f.endswith('.html'):
-            continue
-        _rel = os.path.relpath(os.path.join(_dir, _f), RAIZ)
-        _h = _sem_comentarios(_rel)
-        _niveis = [int(m.group(1)) for m in _re.finditer(r'<h([1-6])[\s>]', _h)]
-        if not _niveis:
-            continue
-        _vistas += 1
-        _saltos = [(a_, b_) for a_, b_ in zip(_niveis, _niveis[1:]) if b_ > a_ + 1]
-        if _saltos:
-            erro('%s salta de <h%d> para <h%d> — sem o nível do meio, a estrutura '
-                 'que um leitor de ecrã anuncia fica partida' % (_rel, _saltos[0][0], _saltos[0][1]))
-        elif _niveis[0] != 1:
-            erro('%s começa em <h%d> e não em <h1>' % (_rel, _niveis[0]))
-if len(falhas) == antes:
-    print('  cabeçalhos         ✓ %d páginas sem saltar níveis' % _vistas)
-
-# E TODAS AS PÁGINAS LIGAM PARA A PRIVACIDADE. Dez das treze não ligavam, e
-# eram justamente as que existem para receber tráfego directo do Google — ou
-# seja, aquelas em que alguém chega sem nunca ter passado pela entrada. Uma
-# política que só se alcança a partir da página inicial é uma política que
-# metade das visitas nunca vê.
-antes = len(falhas)
-_sem, _com = [], 0
-for _dir, _subs, _fich in os.walk(RAIZ):
-    if any(x in _dir for x in _FORA_DO_SITE):
-        continue
-    for _f in sorted(_fich):
-        if not _f.endswith('.html'):
-            continue
-        _rel = os.path.relpath(os.path.join(_dir, _f), RAIZ)
-        if _rel == 'privacidade.html':
-            continue          # não tem de ligar para si própria
-        if 'href="/privacidade.html"' in _sem_comentarios(_rel):
-            _com += 1
+    # O REGRESSO, com a conta numa porta morta: o endereço tem de ficar logo limpo
+    # (o token não pode ficar no histórico), na praia de antes; e um regresso que
+    # não é nosso não entra.
+    def regresso(mala, fragmento, noAparelho=False, avisa=True):
+        ir(c, '/')
+        c.js("localStorage.clear(); sessionStorage.clear(); localStorage.setItem('pm:api', '%s')" % API_MORTA)
+        if noAparelho:
+            c.js("(function(m){ m.criada = Date.now(); localStorage.setItem('pm:entrada:' + m.estado, JSON.stringify(m)); })(%s)" % json.dumps(mala))
+        elif mala:
+            c.js("sessionStorage.setItem('pm:entrada', %s)" % json.dumps(json.dumps(mala)))
+        ir(c, '/privacidade.html', "!window.__velha && document.readyState === 'complete'")    # só mudar o # não recarregava a página
+        ir(c, '/#' + fragmento)
+        esperar(c, "location.hash.indexOf('state=') < 0", 5)
+        if avisa:
+            esperar(c, _CONTA + '.erro', 5)
         else:
-            _sem.append(_rel)
-if _sem:
-    erro('%d páginas não ligam para a política de privacidade: %s' % (len(_sem), _sem[:4]))
-if len(falhas) == antes:
-    print('  privacidade        ✓ alcançável das %d páginas' % _com)
+            time.sleep(.6)
+        d = c.js(_CONTA)
+        d.update(caminho=c.js("location.pathname + location.hash"), mala=c.js("sessionStorage.getItem('pm:entrada')"),
+                 diag=c.js("sessionStorage.getItem('pm:entrada-falha')"), sobra=c.js("Object.keys(localStorage).filter(function(k){ return k.indexOf('pm:entrada:') === 0; }).length"))
+        return d
+    E, praia = 'E' * 32, '/praia-de-carcavelos/'
+    mala = {'fornecedor': 'apple', 'estado': E, 'nonce': 'N' * 43, 'volta': praia}
+    bom = 'code=c.1&id_token=a.b.c&state='
+    d = regresso(mala, bom + E)
+    ver(d['caminho'] == praia and d['mala'] is None and not d['ativa'] and 'entrada' in d['erro'] and d['aberto'], 'o regresso limpa o endereço e, sem conta, diz «%s»' % d['erro'],
+        'o regresso não limpou o endereço ou não avisou: %s' % d)
+    d = regresso(dict(mala, volta='#Praia%20de%20Carcavelos'), bom + E)
+    ver(d['caminho'] == praia and d['mala'] is None, 'uma mala do tempo do #praia volta à praia', 'a mala do tempo do #praia ficou em %s' % d)
+    d = regresso(mala, 'id_token=a.b.c&state=OUTRO')
+    diag = json.loads(d['diag'] or '{}')
+    ver('id_token' not in d['caminho'] and not d['ativa'] and 'entrada' in d['erro'] and diag.get('motivo') == 'regresso-desconhecido'
+        and diag.get('parametros') == 'id_token,state' and 'a.b.c' not in d['diag'], 'um regresso que não é nosso não entra, e fica escrito porquê, sem o token',
+        'um regresso com outro state: %s' % d)
+    d = regresso(dict(mala, volta='/\\exemplo.com/'), bom + E)
+    ver(d['caminho'] == '/' and d['mala'] is None, 'uma volta para outro domínio (/\\exemplo.com/) fica na raiz', 'a volta «/\\exemplo.com/» foi para %s' % d['caminho'])
+    d = regresso(dict(mala, estado='F' * 32, volta='#Praia%20de%20Carcavelos'), bom + 'F' * 32, noAparelho=True)
+    ver(d['caminho'] == praia and not d['sobra'] and d['diag'] is None, 'a mala perdida no separador encontra-se no aparelho', 'a mala do aparelho não serviu: %s' % d)
+    d = regresso(mala, 'state=' + E + '&error=user_cancelled_authorize', avisa=False)
+    ver(d['caminho'] == praia and not d['ativa'] and not d['erro'] and not d['aberto'], 'desistir no ecrã da Apple não é um erro', 'desistir deu: %s' % d)
 
-# O CARTÃO DE PARTILHA É O MESMO EM TODAS. Só a entrada tinha `twitter:card`;
-# sem ele o X e o LinkedIn caem para um cartão pequeno, com a imagem ao lado em
-# vez da imagem inteira — e as páginas de região existem justamente para serem
-# partilhadas. Verifica-se junto porque `og:image` sem `twitter:card` é meio
-# trabalho, e `twitter:card` sem imagem é pior do que nada.
-antes = len(falhas)
-_ok = 0
-for _dir, _subs, _fich in os.walk(RAIZ):
-    if any(x in _dir for x in _FORA_DO_SITE):
-        continue
-    for _f in sorted(_fich):
-        if not _f.endswith('.html'):
+    # A fila do que a rede não deixou cumprir: na mesma praia manda a última ação.
+    d = c.js("""(function(){ localStorage.removeItem('pm:pendentes'); Conta.adiar({op: 'del', id: '40.1000,-8.1000', n: 'A'}); Conta.adiar({op: 'add', id: '41.2000,-8.2000', n: 'B'});
+      Conta.adiar({op: 'add', id: '40.1000,-8.1000', n: 'A'}); return Conta.pendentes().map(function(x){ return x.op + x.id; }).sort(); })()""")
+    ver(d == ['add40.1000,-8.1000', 'add41.2000,-8.2000'], 'na fila por cumprir, a última ação sobre a mesma praia manda', 'a fila de pendentes ficou %s' % d)
+
+    # Os dois menus fecham com um toque fora e com Escape, que devolve o foco.
+    for qual in ('conta-menu', 'conta-entrar'):
+        c.js("localStorage.clear(); sessionStorage.clear();" + (sessao() if qual == 'conta-menu' else ''))
+        ir(c, '/')
+        clicar(c, '#%s summary' % qual)
+        abriu = c.js("document.getElementById('%s').open" % qual)
+        clicar(c, (190.0, 760.0) if qual == 'conta-entrar' else (30.0, 560.0))
+        fora = c.js("document.getElementById('%s').open" % qual)
+        if c.js("document.body.dataset.vista") != 'inicio':     # o toque fora caiu no desenho de Portugal
+            c.js("history.back()")
+            esperar(c, "document.body.dataset.vista === 'inicio'", 5)
+        c.js("document.querySelector('#%s summary').focus()" % qual)
+        tecla(c, 'Enter')
+        tecla(c, 'Escape')
+        d = [abriu, fora, c.js("document.getElementById('%s').open" % qual), c.js("document.activeElement === document.querySelector('#%s summary')" % qual)]
+        ver(d == [True, False, False, True], '#%s fecha com um toque fora e com Escape, e o foco volta ao botão' % qual,
+            '#%s: abre, fica aberto depois do toque fora, fica aberto depois do Escape, foco no botão = %s' % (qual, d))
+
+
+# NAVEGAÇÃO PRIVADA, e browsers com o armazenamento desligado: atira tudo, ao
+# usar ou logo ao pegar nele. O site tem de abrir uma praia à mesma.
+@seccao('5b', 'armazenamento bloqueado (modo privado)')
+def _():
+    f = notas()
+    erros = """window.__erros = []; addEventListener('error', function(e){ __erros.push(String(e.message)); });
+      addEventListener('unhandledrejection', function(e){ __erros.push('promessa: ' + e.reason); });"""
+    for rot, mau in (('atira ao usar', "var x = function(){ throw new DOMException('QuotaExceededError'); }, m = {getItem: x, setItem: x, removeItem: x, clear: x, key: x, length: 0};"
+                      " ['localStorage', 'sessionStorage'].forEach(function(n){ Object.defineProperty(window, n, {configurable: true, value: m}); });"),
+                     ('atira ao pegar', "['localStorage', 'sessionStorage'].forEach(function(n){ Object.defineProperty(window, n, {configurable: true, get: function(){ throw new DOMException('SecurityError'); }}); });")):
+        c = novo(375, 812, antes=erros + mau)
+        escrever(c, 'furadouro')
+        tecla(c, 'Enter')
+        ok = esperar(c, "!!document.querySelector('button.bloco__cabeca') && document.getElementById('v-praia').textContent === 'Praia do Furadouro'", 10)
+        if ok:
+            clicar(c, '#v-estrela')
+        d = ler(c)
+        e = c.js("[document.getElementById('v-estrela').getAttribute('aria-pressed'), document.querySelectorAll('.fav').length, __erros]")
+        ver(ok and [x['nota'] for x in d['dias']] == [nota(f, FURADOURO, k) for k in range(6)] and e == ['true', 1, []],
+            '%s: abre a praia e guarda-a enquanto a página está aberta, sem erros' % rot, 'armazenamento que %s: %s; estrela, tira e erros: %s' % (rot, d, e))
+        fechar(c)
+
+
+# UM FICHEIRO QUE NÃO CHEGA NÃO PODE LEVAR A PÁGINA (uma rede que cai a meio, um
+# bloqueador). A procura e a previsão continuam; o que esse ficheiro fazia sai de
+# cena. A página arranca COM sessão e com Carcavelos guardada.
+@seccao('5c', 'sem um dos ficheiros de JavaScript')
+def _():
+    f = notas()
+    carcavelos = next(p['id'] for p in PRAIAS if p['n'] == 'Praia de Carcavelos')
+    arranque = """window.__erros = []; addEventListener('error', function(e){ if(e.message) __erros.push(String(e.message)); });
+      addEventListener('unhandledrejection', function(e){ __erros.push('promessa: ' + e.reason); });
+      %s localStorage.setItem('pm:favoritos', JSON.stringify([{id: '%s', n: 'Praia de Carcavelos', t: 1}]));""" % (sessao(), carcavelos)
+    for falta, glob, tira, estrela in (('js/conta.js', 'Conta', 1, False), ('js/favoritos.js', 'Favoritos', 0, False),
+                                       ('js/mapa.js', 'Mapa', 1, True), ('mapa/estilo.js', 'EstiloMapa', 1, True), ('mapa/desenho.js', 'Desenho', 1, True)):
+        c = novo(1280, 900, webgl=True, pagina=None)
+        c.cmd('Network.setBlockedURLs', urls=['*/assets/' + falta + '*'])
+        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=arranque)
+        ir(c, '/')
+        if not c.js("typeof window.%s === 'undefined' && Array.isArray(window.__erros) && !!localStorage.getItem('pm:sessao')" % glob):
+            erro('sem o %s: o ensaio não pegou, e não mediu nada' % falta)
             continue
-        _rel = os.path.relpath(os.path.join(_dir, _f), RAIZ)
-        _h = _sem_comentarios(_rel)
-        _img = 'property="og:image"' in _h
-        _cartao = 'name="twitter:card"' in _h
-        if _img and not _cartao:
-            erro('%s tem og:image e não tem twitter:card — parte pequeno no X e no '
-                 'LinkedIn' % _rel)
-        elif _cartao and not _img:
-            erro('%s promete um cartão grande e não tem imagem nenhuma' % _rel)
-        elif _img:
-            _ok += 1
-if len(falhas) == antes:
-    print('  partilha           ✓ %d páginas com imagem e cartão grande' % _ok)
+        lista = bool(esperar(c, "document.querySelectorAll('#melhores .melhor').length", 3))
+        escrever(c, 'carcavelos')
+        n = len([s for s in sugestoes(c) if s['i'] is not None])
+        tecla(c, 'Enter')
+        veio = bool(esperar(c, _CARTAO % (json.dumps(carcavelos), 'null'), 10))
+        d, u = ler(c), c.js("""(function(){ var v = function(i){ return !!document.getElementById(i).getClientRects().length; };
+          return {estrela: v('v-estrela'), entrar: v('conta-entrar'), menu: v('conta-menu'), tira: document.querySelectorAll('#favoritos:not([hidden]) .fav').length, erros: __erros}; })()""")
+        ver(lista and n and veio and d['praia'] == 'Praia de Carcavelos' and d['nota'] == nota(f, carcavelos) and len(d['partes']) == 2 and not u['erros'],
+            'sem o %s a lista, a procura e a previsão continuam' % falta, 'sem o %s: «As melhores hoje» %s, %d sugestões, a previsão de %s %s, nota %s, o ecrã diz «%s», erros %s'
+            % (falta, 'aparece' if lista else 'não aparece', n, d['praia'], 'chega' if veio else 'não chega ao cartão', d['nota'], d['estado'], u['erros'][:3]))
+        if glob in ('Conta', 'Favoritos'):
+            ver(u['tira'] == tira and u['estrela'] == estrela and not u['entrar'] and not u['menu'], '  e saem a estrela e a conta; ficam %d praias guardadas' % tira,
+                'sem o %s, o que sobra está assim: %s' % (falta, u))
+        fechar(c)
 
 
+# AS JANELAS DA CONTA NUM ECRÃ BAIXO. O topo fica e o corpo rola: com ele no fim, o
+# último botão tem de estar inteiro dentro da janela. A janela em si não se rola
+# daqui: um dedo também não a rola, e era assim que o defeito se escondia.
+_JANELA = r"""(function(id, ultimo){
+  var p = document.getElementById(id), k = p.querySelector('.painel__corpo'), b = document.getElementById(ultimo), x = p.querySelector('.painel__x');
+  var topo = function(){ return x ? Math.round(x.getBoundingClientRect().top - p.getBoundingClientRect().top) : 1; }, antes = topo();
+  k.scrollTop = 1e6;
+  var P = p.getBoundingClientRect(), B = b.getBoundingClientRect(), z = document.elementFromPoint(B.left + B.width / 2, B.bottom - 3);
+  return {aberta: p.open, noEcra: P.top >= 0 && P.left >= 0 && P.bottom <= innerHeight && P.right <= innerWidth, falta: Math.max(0, Math.round(B.bottom - P.bottom)),
+    toca: !!z && b.contains(z), topoFica: antes > 0 && topo() === antes, rolada: p.scrollTop}; })('%s', '%s')"""
+
+
+@seccao('5d', 'as janelas da conta, num ecrã baixo')
+def _():
+    notas()
+    c = novo(375, 667, antes=sessao())
+    maus, vistas = [], 0
+    for larg, alt in ((375, 667), (844, 390), (320, 568)):
+        tamanho(c, larg, alt)
+        ir(c, '/')
+        clicar(c, '#conta-menu summary')
+        clicar(c, '#conta-perfil')
+        for janela, nome, ultimo in (('perfil', 'o Perfil', 'conta-apagar'), ('confirmar', 'a pergunta de apagar', 'confirmar-sim')):
+            if janela == 'confirmar':
+                c.js("document.getElementById('conta-apagar').click()")
+            esperar(c, "document.getElementById('%s').open" % janela, 3)
+            parado(c)
+            d = c.js(_JANELA % (janela, ultimo))
+            vistas += 1
+            if d != {'aberta': True, 'noEcra': True, 'falta': 0, 'toca': True, 'topoFica': True, 'rolada': 0}:
+                maus.append('%d×%d, %s, rolado até ao fim: %s' % (larg, alt, nome, 'faltam %d px do botão «%s»' % (d['falta'], c.js("document.getElementById('%s').textContent" % ultimo)) if d['falta'] else d))
+    ver(not maus and vistas == 6, 'o Perfil e a pergunta de apagar cabem no ecrã, e chega-se ao último botão dos dois (375×667, 844×390 e 320×568)', 'as janelas da conta: %s' % ' | '.join(maus))
+    # Com o teclado: Escape fecha uma de cada vez, e não se perde o lugar.
+    tamanho(c, 1280, 800)
+    ir(c, '/')
+    for q in ('#conta-menu summary', '#conta-perfil', '#conta-apagar'):
+        c.js("document.querySelector('%s').focus()" % q)
+        tecla(c, 'Enter')
+    ver(c.js("document.getElementById('confirmar').open && document.activeElement.id") == 'confirmar-nao', 'com o teclado chega-se à pergunta, já em «Cancelar»', 'com o teclado, a pergunta de apagar abre com o foco em %s' % foco(c))
+    v = []
+    for janela in ('confirmar', 'perfil'):
+        tecla(c, 'Escape')
+        esperar(c, "!document.getElementById('%s').open" % janela, 3)
+        v.append([c.js("document.getElementById('confirmar').open"), c.js("document.getElementById('perfil').open"), foco(c)])
+    ver(v[0] == [False, True, '#conta-apagar'], 'Escape fecha a pergunta e volta ao botão de apagar', 'Escape na pergunta de apagar: pergunta aberta, Perfil aberto, foco = %s' % v[0])
+    ver(v[1][:2] == [False, False] and c.js("!!document.activeElement.closest('#conta')"), 'e outro fecha o Perfil e volta ao botão da conta', 'Escape no Perfil: pergunta aberta, Perfil aberto = %s, e o foco fica em %s, em vez de voltar ao botão da conta' % (v[1][:2], v[1][2]))
+
+
+# AS PÁGINAS DE TEXTO: nada a rolar para o lado, e tudo legível até ao fundo. A janela
+# é muito alta de propósito: cabe mais em cada fotografia, e o texto é o mesmo.
+@seccao('6', 'as páginas de texto')
+def _():
+    lida = "!window.__velha && document.readyState === 'complete'"
+    for larg in (375, 1280):
+        c = novo(larg, 2600, pagina=None)
+        for pag in ('/privacidade.html', '/metodologia/', '/nortada/', '/praias/', '/praias/norte/'):
+            ir(c, pag, lida)
+            largos = []
+            for l in (320, 768, larg) if larg < 1000 else (larg,):
+                tamanho(c, l, 2600)
+                sai = c.js("document.documentElement.scrollWidth - innerWidth")
+                if sai > 0:
+                    largos.append('a %d px rola %d px para o lado' % (l, sai))
+            maus, textos = [], 0
+            for tema in ('light', 'dark'):
+                vestir(c, tema)
+                y = 0
+                while y == 0 or y < c.js('document.documentElement.scrollHeight'):
+                    c.js("scrollTo({top: %d, behavior: 'instant'})" % y)
+                    maus += ['%s: %s' % (tema, m) for m in contraste(c)]
+                    textos += c.medidos
+                    y += 2400
+            volta = c.js("[!!document.querySelector('.texto__voltar a, .migalhas a'), document.querySelectorAll('.texto__pendente').length, document.querySelectorAll('h2').length]")
+            ver(not largos and not maus and textos > 40 and volta[:2] == [True, 0] and volta[2] >= (4 if 'privacidade' in pag else 0), '%s, %d px: cabe, lê-se até ao fundo nos dois temas (%d textos), e tem o caminho de volta' % (pag, larg, textos),
+                '%s, %d px: %s' % (pag, larg, '; '.join(largos + maus[:5]) or 'textos medidos, caminho de volta, coisas por preencher e títulos: %s' % ([textos] + volta)))
+        fechar(c)
+
+
+# =========================================================================
+# O MAPA A SÉRIO (WebGL por software). Pergunta-se-lhe onde está cada praia e
+# carrega-se aí. Os mosaicos dão 404 neste servidor: fica o contorno, e chega.
+def no_mapa(c):
+    """As pastilhas do mapa em que se pode tocar: [{i, n, x, y}], da melhor nota para a pior."""
+    return c.js(r"""(function(){ var m = __mapa.mapa, t = document.getElementById('mapa-tela').getBoundingClientRect(), vistas = {};
+      return m.queryRenderedFeatures({layers: ['pastilhas']}).filter(function(f){ return !vistas[f.properties.i] && (vistas[f.properties.i] = 1); })
+        .map(function(f){ var q = m.project(f.geometry.coordinates); return {i: f.properties.i, n: f.properties.n, x: q.x + t.left, y: q.y + t.top}; })
+        .filter(function(q){ var e = document.elementFromPoint(q.x, q.y); return e && e.tagName === 'CANVAS'; }).sort(function(a, b){ return b.n - a.n || a.i - b.i; }); })()""")
+
+
+def pintado(c, minimo=6):
+    """Espera pelas pastilhas: o motor pinta-as uns quadros depois de as receber."""
+    esperar(c, "__mapa.mapa.loaded() && __mapa.mapa.queryRenderedFeatures({layers: ['pastilhas']}).length >= %d" % minimo, 20)
+    return no_mapa(c)
+
+
+def cheias(c, xs):
+    """Que parte do lugar de cada pastilha tem a cor da nota dela, no ecrã: de 0 a 1.
+
+    A cor certa é a das pastilhas das listas: o mapa pinta com um ficheiro só dele."""
+    (_, _, px), _ = fotografar(c)
+    cores, r = c.js("(function(s){ var r = {}; ['verde', 'amarelo', 'vermelho'].forEach(function(k){ r[k] = s.getPropertyValue('--pas-' + k).trim(); }); return r; })(getComputedStyle(document.documentElement))"), []
+    for x in xs:
+        alvo = [int(cores[cor(x['n'])][j:j + 2], 16) for j in (1, 3, 5)]
+        q = [px(int(round(x['x'])) + a, int(round(x['y'])) + 1 + b) for a in range(-12, 13, 2) for b in range(-8, 9, 2)]
+        r.append(sum(1 for v in q if v and max(abs(v[j] - alvo[j]) for j in range(3)) <= 12) / float(len(q)))
+    return r
+
+
+# O motor já deu pelo tamanho novo do ecrã.
+_AJUSTADO = "(function(q, m){ return Math.abs(q.width - m.clientWidth) < 1 && Math.abs(q.height - m.clientHeight) < 1; })(__mapa.mapa.getCanvas().getBoundingClientRect(), __mapa.mapa.getContainer())"
+
+
+def terra(c, px=None):
+    """Em quantos de seis sítios do interior se vê a cor da terra (no ecrã, ou numa
+    fotografia tirada antes). A etiqueta da praia escolhida pode tapar um."""
+    px = px or fotografar(c)[0][2]
+    t, q = c.js("(function(m, t){ var b = t.getBoundingClientRect(); return [EstiloMapa.TEMAS.claro.terra, [[-8.1, 39.2], [-7.5, 41.2], [-8.3, 38.2], [-7.45, 38.75], [-7.15, 40.6], [-7.9, 37.7]].map(function(x){ var p = m.project(x);"
+                " return [Math.round(p.x + b.left), Math.round(p.y + b.top)]; })]; })(__mapa.mapa, document.getElementById('mapa-tela'))")
+    certa = [int(t[i:i + 2], 16) for i in (1, 3, 5)]
+    return sum(1 for x, y in q if max(abs(a - b) for a, b in zip(px(x, y) or (0, 0, 0), certa)) <= 6)
+
+
+# As pastilhas das outras praias que espreitam por baixo do nome da escolhida.
+_ESPREITAM = r"""(function(){ var m = __mapa.mapa, t = document.getElementById('mapa-tela').getBoundingClientRect(), e = document.querySelector('#mapa .etiqueta').getBoundingClientRect(), v = {};
+  m.queryRenderedFeatures({layers: ['pastilhas']}).forEach(function(f){ var q = m.project(f.geometry.coordinates), x = q.x + t.left, y = q.y + t.top;
+    if(x + 11 > e.left && x - 11 < e.right && y + 7 > e.top && y - 7 < e.bottom) v[f.properties.nome + ', ' + f.properties.n] = 1; }); return Object.keys(v); })()"""
+
+
+# A etiqueta da praia escolhida (o nome, a nota e a seta) não pode sair do mapa nem
+# ficar por baixo do que está em cima dele. Uma a uma, com o país à vista.
+_ETIQUETAS = r"""(function(ids){
+  var t = document.getElementById('mapa-tela').getBoundingClientRect(), r = {nome: [], nota: [], seta: [], tapada: []};
+  ids.forEach(function(i){ __mapa.escolher(i);
+    var e = document.querySelector('#mapa .etiqueta'), nome = e.querySelector('.etiqueta__nome').textContent, tapa = false;
+    [['nome', '.etiqueta__nome'], ['nota', '.pas'], ['seta', 'svg']].forEach(function(q){
+      var x = e.querySelector(q[1]), b = x && x.getBoundingClientRect(); if(!b || !b.width) return;
+      if(Math.max(t.left - b.left, b.right - t.right, t.top - b.top, b.bottom - t.bottom) > 1) r[q[0]].push(nome);
+      for(var h = b.left + 1; h < b.right && !tapa && q[0] !== 'seta'; h += 5) for(var j = 0; j < 3; j++){
+        var z = document.elementFromPoint(h, b.top + 2 + (b.height - 4) * j / 2); if(z && !z.closest('#mapa-tela')) tapa = true; } });
+    if(tapa) r.tapada.push(nome); });
+  __mapa.escolher(null); return r; })(%s)"""
+
+
+@seccao('6b', 'o mapa: tocar numa praia, ilhas, mar e rio')
+def _():
+    f = notas()
+    erros = "window.__erros = []; addEventListener('error', function(e){ if(e.message) __erros.push(e.message); }); addEventListener('unhandledrejection', function(e){ __erros.push(String(e.reason)); });"
+    for larg, alt in ((1280, 900), (390, 844)):
+        rot = '%d px' % larg
+        c = novo(larg, alt, webgl=True, antes=erros, pagina='/' if larg > 1000 else '/mapa/')
+        mapa_pronto(c)
+        p = pintado(c)
+        ver(len(p) >= 6 and all(PRAIAS[x['i']]['m'] and x['n'] == nota(f, PRAIAS[x['i']]['id']) for x in p) and c.js('__mapa.emCasa()') and terra(c) >= 5,
+            '%s: o país todo, com a terra pintada e %d pastilhas com a nota da praia delas' % (rot, len(p)), '%s: no mapa estão as pastilhas %s, e a terra vê-se em %d de 6 sítios' % (rot, p[:6], terra(c)))
+        # E estão mesmo pintadas: a cor de cada uma, no ecrã, e não só nos dados.
+        maus = [x for x, q in zip(p[:8], cheias(c, p[:8])) if q < .4]
+        ver(not maus, '%s: pintadas com a cor da nota' % rot, '%s: no mapa não estão com a cor da nota: %s' % (rot, [(PRAIAS[x['i']]['n'], x['n']) for x in maus]))
+        # A praia com etiqueta não leva também a pastilha (era a nota duas vezes), e as
+        # vizinhas que lhe ficavam por baixo saem.
+        com, sem, maus = cheias(c, p[:1])[0], None, []
+        for x in p[:4]:
+            c.js('__mapa.escolher(%d)' % x['i'])
+            time.sleep(.5)
+            if not esperar(c, _ESPREITAM + '.length === 0', 4):
+                maus.append('%s: %s' % (PRAIAS[x['i']]['n'], c.js(_ESPREITAM)))
+            sem = cheias(c, p[:1])[0] if sem is None else sem
+        c.js('__mapa.escolher(null)')
+        ver(not maus, '%s: por baixo do nome da escolhida não espreita nenhuma' % rot, '%s: por baixo do nome da praia escolhida espreitam outras: %s' % (rot, maus))
+        ver(com > .4 and sem < .2, '%s: e a que tem o nome escrito fica só com o ponto' % rot, '%s: com a etiqueta por cima, a pastilha de %s continua lá (%.0f %% da cor dela, e sem etiqueta %.0f %%)' % (rot, PRAIAS[p[0]['i']]['n'], sem * 100, com * 100))
+        # Todas as praias de mar do continente, uma a uma, com o país à vista.
+        ids = [q['i'] for q in PRAIAS if q['m'] and q['r'] not in ('Açores', 'Madeira')]
+        for l, a in ((larg, alt),) if not c.movel else ((390, 844), (375, 667), (360, 740), (320, 568)):
+            if l != c.larg:
+                tamanho(c, l, a)
+                esperar(c, _AJUSTADO, 8)
+                mapa_parado(c)
+            m = c.js(_ETIQUETAS % json.dumps(ids))
+            ver(not any(m.values()), '%d px: a etiqueta de qualquer das %d praias cabe no mapa, sem nada por cima' % (l, len(ids)), '%d px: a etiqueta da praia escolhida sai do ecrã ou fica tapada: %s'
+                % (l, '; '.join('%s em %d praias (%s)' % ({'nome': 'o nome cortado', 'nota': 'a nota cortada', 'seta': 'a seta de fora', 'tapada': 'o nome ou a nota por baixo dos comandos'}[k], len(v), ', '.join(v[:2])) for k, v in m.items() if v)))
+        if c.larg != larg:
+            tamanho(c, larg, alt)
+            esperar(c, _AJUSTADO, 8)
+            mapa_parado(c)
+
+        # Tocar numa pastilha.
+        alvo = p[2]
+        nome, nid = PRAIAS[alvo['i']]['n'], PRAIAS[alvo['i']]['id']
+        clicar(c, (alvo['x'], alvo['y']))
+        if c.movel:
+            esperar(c, "!!document.querySelector('#mapa .etiqueta')", 5)
+            e, d = etiqueta(c), ler(c)
+            ver(e and e['nome'] == nome and e['nota'] == alvo['n'] and e['lido'] == '%s, nota %d. Abrir' % (nome, alvo['n']) and d['caminho'] == '/mapa/'
+                and [x['nota'] for x in d['dias']] == [nota(f, nid, k) for k in range(6)], '%s: tocar numa praia escreve-lhe o nome («%s»), e os dias passam a ser os dela' % (rot, e and e['lido']),
+                '%s: tocar em %s deu a etiqueta %s, em %s, com os dias %s' % (rot, nome, e, d['caminho'], [x['nota'] for x in d['dias']]))
+            clicar(c, '#dia-2')
+            mapa_parado(c)
+            ver((etiqueta(c) or {}).get('nota') == nota(f, nid, 2), '%s: e o dia muda a nota no mapa' % rot, '%s: no dia 2 o mapa diz %s, e a nota é %s' % (rot, etiqueta(c), nota(f, nid, 2)))
+            clicar(c, '#dia-0')
+            clicar(c, (28.0, 330.0))        # o mar, longe de tudo
+            esperar(c, "!document.querySelector('#mapa .etiqueta')", 5)
+            ver(not etiqueta(c) and [x['nota'] for x in ler(c)['dias']] == [None] * 6, '%s: tocar no mar tira-o' % rot, '%s: depois de tocar no mar ficou %s' % (rot, etiqueta(c)))
+        else:
+            d = cartao(c, nid)
+            mapa_parado(c)
+            e = etiqueta(c)
+            ver(d['praia'] == nome and d['nota'] == alvo['n'] and e and e['nome'] == nome, '%s: tocar numa praia abre-lhe o cartão (%s, %d)' % (rot, nome, alvo['n']),
+                '%s: tocar em %s no mapa abriu %s, com a etiqueta %s' % (rot, nome, d['praia'], e))
+            clicar(c, '#v-fechar')
+            esperar(c, _LISTA + '.length', 5)
+            l = c.js(_LISTA)
+            x, y = ponto(c, '.melhor', 1)
+            c.cmd('Input.dispatchMouseEvent', type='mouseMoved', x=x, y=y)
+            s = esperar(c, "(document.querySelector('#mapa .etiqueta--sobre .etiqueta__nome') || {}).textContent", 5)
+            ver(s == l[1]['nome'], '%s: passar o rato por uma das melhores mostra-a no mapa' % rot, '%s: com o rato em %s o mapa mostra %s' % (rot, l[1]['nome'], s))
+            if not c.js("document.getElementById('mapa-voltar').hidden"):
+                clicar(c, '#mapa-voltar')
+                mapa_parado(c)
+
+        # As ilhas: a melhor nota de cada arquipélago, e um toque leva lá.
+        for nome, chave in (('Açores', 'acores'), ('Madeira', 'madeira')):
+            esperar(c, "!document.getElementById('ilhas').hidden", 5)
+            de = [q for q in PRAIAS if q['r'] == nome and q['m']]
+            melhor = max(nota(f, q['id']) for q in de)
+            lido = c.js("document.querySelector('[data-ilha=%s]').getAttribute('aria-label')" % chave)
+            # Num aparelho rápido, o primeiro quadro do voo ainda está em casa; com o
+            # WebGL por software já vai longe, e o que ele estraga não se via.
+            c.js("(function(m, f){ m.fitBounds = function(){ m.fitBounds = f; f.apply(m, arguments); Promise.resolve().then(function(){ m.fire('move'); }); return m; }; })(__mapa.mapa, __mapa.mapa.fitBounds)")
+            clicar(c, '[data-ilha=%s]' % chave)
+            mapa_parado(c)
+            esperar(c, "__mapa.zona() === '%s'" % chave, 8)
+            d = c.js("[__mapa.zona(), document.getElementById('ilhas').hidden, document.getElementById('mapa-voltar').hidden]")
+            ver(lido == '%s, a melhor praia tem %d' % (nome, melhor) and d == [chave, True, False] and dentro_da_vista(c, [q['id'] for q in de]) == len(de) and foco(c) == '#mapa-voltar',
+                '%s: «%s», e o mapa vai às %d praias de lá' % (rot, lido, len(de)), '%s: a caixa diz «%s» (a melhor tem %d); depois do toque %s, %d de %d praias à vista, foco em %s'
+                % (rot, lido, melhor, d, dentro_da_vista(c, [q['id'] for q in de]), len(de), foco(c)))
+            if not c.movel:
+                esperar(c, "document.querySelector('.melhores__zona').textContent === %s" % json.dumps(nome), 5)
+                l, z = c.js(_LISTA), c.js("document.querySelector('.melhores__zona').textContent")
+                certo = as_melhores(f, 0, lambda q: q['r'] == nome and q['m'])
+                ver(z == nome and [x['nota'] for x in l] == certo, '%s: e «As melhores» são as de lá (%s)' % (rot, certo), '%s: depois de tocar em «%s», a lista tem as praias de lá mas chama-lhes «%s» (zoom %.2f); notas %s, e as certas são %s'
+                    % (rot, nome, z, c.js('__mapa.mapa.getZoom()'), [x['nota'] for x in l], certo))
+            clicar(c, '#mapa-voltar')
+            mapa_parado(c)
+            esperar(c, "__mapa.emCasa()", 8)
+            ver(c.js("__mapa.emCasa()") and c.js("document.activeElement.tagName") == 'CANVAS', '%s: e «Portugal» volta, com o foco no mapa' % rot, '%s: voltar das ilhas deixou o foco em %s' % (rot, foco(c)))
+
+        # Mar | Rio.
+        clicar(c, '[data-tipo=rio]')
+        mapa_parado(c)
+        # As pastilhas de mar ficam no ecrã até o motor pintar as de rio.
+        esperar(c, "(function(rio, q){ return q.length > 5 && q.every(function(x){ return rio.indexOf(x.properties.i) >= 0; }); })(%s, __mapa.mapa.queryRenderedFeatures({layers: ['pastilhas']}))" % json.dumps([p['i'] for p in PRAIAS if not p['m']]), 8)
+        rios, q = c.js('__mapa.visiveis()'), pintado(c)
+        s = c.js("[].map.call(document.querySelectorAll('#mapa-tipo [role=radio]'), function(b){ return b.dataset.tipo + b.getAttribute('aria-checked') + b.tabIndex; }).join(' ')")
+        maus = [(PRAIAS[x['i']]['n'], x['n']) for x in q if x['n'] != nota(f, PRAIAS[x['i']]['id']) or PRAIAS[x['i']]['m']]
+        ver(len(rios) > 20 and not any(PRAIAS[i]['m'] for i in rios) and q and not maus and s == 'marfalse-1 riotrue0', '%s: «Rio» deixa só as %d de rio' % (rot, len(rios)),
+            '%s: em «Rio» o mapa tem %d praias, %d delas de mar; pastilhas a mais ou com outra nota: %s; o seletor diz %s' % (rot, len(rios), len([i for i in rios if PRAIAS[i]['m']]), maus or len(q), s))
+        if not c.movel:
+            certo = as_melhores(f, 0, lambda p: not p['m'] and p['r'] not in ('Açores', 'Madeira'))
+            ver([x['nota'] for x in c.js(_LISTA)] == certo, '%s: e «As melhores» também (%s)' % (rot, certo), '%s: em «Rio» a lista diz %s, e as certas são %s' % (rot, c.js(_LISTA), certo))
+        c.js("document.querySelector('[data-tipo=rio]').focus()")
+        tecla(c, 'ArrowLeft')
+        ver(c.js("document.activeElement.dataset.tipo") == 'mar' and c.js("document.querySelector('[data-tipo=mar]').getAttribute('aria-checked')") == 'true',
+            '%s: com as setas volta-se ao mar, e o foco vai atrás' % rot, '%s: a seta em «Rio» deixou o foco em %s' % (rot, foco(c)))
+        if not c.movel:
+            z = c.js('__mapa.mapa.getZoom()')
+            clicar(c, '[data-zoom="1"]')
+            mapa_parado(c)
+            z1 = c.js('__mapa.mapa.getZoom()')
+            clicar(c, '[data-zoom="-1"]')
+            mapa_parado(c)
+            z2 = c.js('__mapa.mapa.getZoom()')
+            ver(z1 > z + .4 and abs(z2 - z) < .1, '%s: + e − aproximam e afastam' % rot, '%s: o zoom foi de %.2f para %.2f e %.2f' % (rot, z, z1, z2))
+            # Anoitece com o mapa aberto: muda de cores, e continua lá tudo.
+            c.js('__mapa.escolher(%d)' % p[1]['i'])
+            vestir(c, 'dark')
+            fim = time.time() + 15 * folga()
+            while True:
+                q = [x for x in no_mapa(c) if x['i'] != p[1]['i']][:6]
+                noite = cheias(c, q)
+                if len(q) == 6 and min(noite) >= .4 or time.time() > fim:
+                    break
+                time.sleep(.2)
+            e = etiqueta(c)
+            ver(len(q) == 6 and min(noite) >= .4 and e and e['nota'] == p[1]['n'], '%s: ao mudar para o tema escuro, o mapa muda de cores e fica com as notas e o nome' % rot,
+                '%s: depois de mudar para o tema escuro o mapa tem a etiqueta %s, e as pastilhas %s' % (rot, e, [(PRAIAS[x['i']]['n'], x['n'], round(n, 2)) for x, n in zip(q, noite)]))
+        # NADA A TERCEIROS: nem mosaicos, nem letras, nem contadores. Quem abre
+        # isto só fala connosco e com a Open-Meteo (que aqui não chega a sair).
+        fora = c.js("performance.getEntriesByType('resource').map(function(r){ return new URL(r.name).host; }).filter(function(h){ return h !== location.host; })")
+        meteo = {_up.urlparse(x['u']).netloc for x in c.js('__pedidos')}
+        ver(not fora and meteo <= {'api.open-meteo.com', 'marine-api.open-meteo.com'} and not c.js('__erros'), '%s: nenhum pedido a terceiros, e nenhum erro' % rot,
+            '%s: pedidos a %s e a %s; erros: %s' % (rot, fora, meteo, c.js('__erros')))
+        fechar(c)
+
+
+# COM POUCA REDE. Enquanto o motor do mapa não chega vê-se o contorno do país, no sítio
+# onde o mapa o vai pôr; com o motor e sem os mosaicos, o mapa abre à mesma. Aqui o
+# servidor fica com os pedidos na mão. SEM REDE fica o desenho, até ela voltar.
+_ESBOCO = r"""(function(d){ var v = (d.match(/-?[\d.]+ -?[\d.]+/g) || []).map(function(x){ return x.split(' ').map(Number); }), g = [], pior = 0;
+  Desenho.terra().geometry.coordinates.forEach(function(p){ p[0].forEach(function(q){ g.push(q); }); });
+  if(!v.length || v.length !== g.length) return 999;
+  g.forEach(function(q, i){ var p = __mapa.mapa.project(q); pior = Math.max(pior, Math.abs(p.x - v[i][0]), Math.abs(p.y - v[i][1])); }); return Math.round(pior * 10) / 10; })(%s)"""
+
+
+@seccao('6b-rede', 'o mapa com pouca rede, e sem ela')
+def _():
+    f = notas()
+    erros = "window.__erros = []; addEventListener('error', function(e){ if(e.message) __erros.push(e.message); });"
+    for larg, alt in ((1920, 1080), (390, 844)):
+        rot, motor, mosaicos, antes = '%d px' % larg, threading.Event(), threading.Event(), len(Pedido.pedidos)
+        Pedido.presos = {'/assets/mapa/maplibre': motor, '/mosaicos/': mosaicos}
+        try:
+            c = novo(larg, alt, webgl=True, pagina='/mapa/', antes=erros)
+            esboco = esperar(c, "(document.querySelector('#mapa-esboco path') || document.body).getAttribute('d')", 10)
+            (_, _, px), _ = fotografar(c)
+            motor.set()
+            abriu = esperar(c, "document.getElementById('mapa').hasAttribute('data-pronto') && !!window.__mapa", 15)
+            falta = len([x for x in Pedido.pedidos[antes:] if x.startswith('/mosaicos/')])
+            if not abriu:
+                erro('%s: com os mosaicos por chegar, o mapa não abre: fica só o contorno, sem notas (%d pedidos à espera)' % (rot, falta))
+                continue
+            t, desvio = terra(c, px), c.js(_ESBOCO % json.dumps(esboco or ''))
+            ver(t >= 5 and desvio <= 2, '%s: antes de o motor chegar já se vê o país, no sítio onde o mapa o põe (a %.1f px)' % (rot, desvio),
+                '%s: antes de o motor chegar, a terra vê-se em %d de 6 sítios, a %s px de onde o mapa a põe' % (rot, t, desvio))
+            if not c.movel:
+                fechar(c)
+                continue
+            esperar(c, "__mapa.mapa.queryRenderedFeatures({layers: ['pastilhas']}).length >= 6", 10)
+            for _i in range(20):
+                if terra(c) >= 5:
+                    break
+                time.sleep(.2)
+            p, t, falta = no_mapa(c), terra(c), falta and not c.js('__mapa.mapa.areTilesLoaded()')
+            ver(falta and t >= 5 and len(p) >= 6 and all(x['n'] == nota(f, PRAIAS[x['i']]['id']) for x in p), 'com os mosaicos por chegar abre à mesma, com o país e %d notas' % len(p),
+                'com os mosaicos por chegar (%s), a terra vê-se em %d de 6 sítios, com as pastilhas %s' % ('e estão' if falta else 'mas não estão', t, p[:6]))
+        finally:
+            motor.set()
+            mosaicos.set()
+            Pedido.presos = {}
+    # Respondem por fim (aqui, que não existem), e fica tudo como estava.
+    mapa_pronto(c)
+    ver(len(pintado(c)) >= 6 and terra(c) >= 5 and not c.js('__erros') and esperar(c, "!document.getElementById('mapa-esboco').firstChild", 3), 'e quando eles respondem não se perde nada',
+        'depois de os mosaicos responderem ficaram %d notas, a terra em %d de 6 sítios, e os erros %s' % (len(no_mapa(c)), terra(c), c.js('__erros')))
+    fechar(c)
+
+    # Sem o motor (o servidor recusa-o) fica Portugal desenhado, e o resto da página
+    # funciona. Quando a rede volta, o mapa vem sem se carregar em nada.
+    Pedido.recusar = '/assets/mapa/maplibre'
+    c = novo(390, 844, webgl=True)
+    d = escolher(c, FURADOURO)
+    clicar(c, '.capsula__um[data-vista=mapa]')
+    esperar(c, "!!document.querySelector('.retrato--mapa')", 10)
+    a = c.js(_DESENHO)
+    ver(a and len(a['notas']) >= 6 and not c.js("document.getElementById('mapa-esboco').innerHTML") and [x['nota'] for x in d['dias']] == [nota(f, FURADOURO, k) for k in range(6)], 'sem o motor fica Portugal desenhado, e o resto da página funciona',
+        'sem o motor o Mapa mostra %s, e o Furadouro abriu com %s' % (a, d))
+    Pedido.recusar = None
+    c.js("dispatchEvent(new Event('online'))")
+    veio = esperar(c, "!!window.__mapa && !document.getElementById('mapa').hasAttribute('data-desenho')", 20)
+    if ver(veio, 'e quando a rede volta vem o mapa', 'a rede voltou, e em vez do mapa continua o desenho'):
+        mapa_pronto(c)
+        d = c.js("[!!document.querySelector('.retrato--mapa'), document.getElementById('ilhas').hidden, __mapa.emCasa()]")
+        ver(d == [False, False, True] and len(pintado(c)) >= 6 and terra(c) >= 5, 'no lugar do desenho, com as ilhas e as notas', 'quando a rede volta (ainda o desenho, sem ilhas, em casa) = %s, com %d pastilhas e a terra em %d de 6 sítios' % (d, len(no_mapa(c)), terra(c)))
+
+
+# SEM WEBGL (ou sem rede para o motor) o lugar do mapa leva o desenho, com as
+# mesmas notas, o mesmo dia e o mesmo Mar | Rio.
+_DESENHO = r"""(function(){ var r = document.querySelector('#mapa-tela .retrato--mapa'); if(!r) return null; var b = r.getBoundingClientRect(), m = document.getElementById('mapa').getBoundingClientRect();
+  var v = function(s){ var e = document.querySelector(s); return !!e && !!e.getClientRects().length; };
+  return {terra: r.querySelectorAll('svg path').length, notas: [].map.call(r.querySelectorAll('.retrato__terra .pas text'), function(t){ return +t.textContent; }), dentro: b.left >= m.left - 1 && b.right <= m.right + 1 && b.top >= m.top - 1 && b.bottom <= m.bottom + 1 && b.height > 230,
+    ilhas: v('#ilhas'), zoom: v('.grande__zoom'), tipo: v('#mapa-tipo'), sai: [].some.call(r.querySelectorAll('.pas'), function(p){ var q = p.getBoundingClientRect(); return q.left < m.left || q.right > m.right || q.top < m.top || q.bottom > m.bottom; })}; })()"""
+
+
+@seccao('6b-bis', 'sem WebGL, o mapa é um desenho')
+def _():
+    f = notas()
+    for larg, alt in ((1280, 900), (390, 844)):
+        rot = '%d px' % larg
+        c = novo(larg, alt, pagina='/mapa/')
+        esperar(c, _DESENHO + ' && ' + _DESENHO + '.notas.length', 10)
+        d, mar = c.js(_DESENHO), {nota(f, p['id']) for p in PRAIAS if p['m']}
+        ver(d and d['terra'] == 3 and len(d['notas']) >= 8 and set(d['notas']) <= mar and d['dentro'] and not d['sai'] and not d['ilhas'] and not d['zoom'] and d['tipo'],
+            '%s: Portugal desenhado com %d notas, dentro do lugar do mapa, e sem os botões que não serviam' % (rot, len((d or {}).get('notas', []))), '%s: sem WebGL o mapa é %s' % (rot, d))
+        clicar(c, '[data-tipo=rio]')
+        r = c.js(_DESENHO)
+        rio = {nota(f, p['id'], 1) for p in PRAIAS if not p['m']}
+        clicar(c, '#dia-1')
+        r1 = c.js(_DESENHO)
+        ver(r['notas'] != d['notas'] and r1['notas'] != r['notas'] and set(r1['notas']) <= rio, '%s: «Rio» e o dia mudam-lhe as notas' % rot, '%s: o desenho disse %s, em «Rio» %s e amanhã %s' % (rot, d['notas'], r['notas'], r1['notas']))
+        if c.movel:
+            # Aqui não há mapa para levar até à praia: escolher uma tem de dar
+            # nalguma coisa, e o alfinete também.
+            clicar(c, '[data-tipo=mar]')
+            clicar(c, '#dia-0')
+            escrever(c, PORID[FURADOURO]['n'])
+            clicar(c, '#sugestoes [data-i="%d"]' % PORID[FURADOURO]['i'])
+            nome = esperar(c, "(function(){ var t = document.body.innerText; return t.indexOf('Furadouro') >= 0 && 'sim'; })()", 3)
+            ver(nome, '%s: procurar uma praia no Mapa mostra-a à mesma' % rot, '%s: no Mapa, sem WebGL, escolher o Furadouro na procura não mostra a praia nem o nome dela em lado nenhum (vista %s, %s)'
+                % (rot, ler(c)['vista'], ler(c)['caminho']))
+            autorizar(c, 41.1765, -8.6936)
+            clicar(c, '#perto')
+            esperar(c, "!document.getElementById('perto').hasAttribute('aria-busy')", 8)
+            esperar(c, "document.querySelectorAll('#sugestoes [data-i]').length || document.getElementById('procura-estado').textContent", 3)
+            s, e = sugestoes(c), ler(c)['estado']
+            ver(s or e, '%s: e «perto de mim» também responde' % rot, '%s: no Mapa, sem WebGL, «perto de mim» não faz nada: nem lista, nem mensagem' % rot)
+        fechar(c)
+
+
+# «ONDE FICA»: no telemóvel, um mapa pequeno e parado no fim do cartão, que só se
+# carrega quando se chega a ele, e que leva ao Mapa.
+@seccao('6b-ter', 'onde fica, no fim do cartão')
+def _():
+    f = notas()
+    c = novo(375, 667, webgl=True)
+    escolher(c, FURADOURO)
+    antes = c.js("performance.getEntriesByType('resource').some(function(r){ return /maplibre/.test(r.name); })")
+    c.js("document.getElementById('onde').scrollIntoView({block: 'center', behavior: 'instant'})")
+    pronto = esperar(c, "document.getElementById('onde').hasAttribute('data-pronto') && !!document.querySelector('#onde .etiqueta')", 45)
+    d = c.js(r"""(function(){ var a = document.getElementById('onde'), r = a.getBoundingClientRect(), e = a.querySelector('.etiqueta'), t = document.getElementById('onde-tela').getBoundingClientRect();
+      if(!e || !window.__onde) return null; var q = __onde.mapa.project([%s, %s]);
+      return {nome: e.querySelector('.etiqueta__nome').textContent, nota: +e.querySelector('.pas').textContent, tag: e.tagName, href: a.getAttribute('href'), lido: [].filter.call(a.children, function(x){ return x.getAttribute('aria-hidden') !== 'true'; }).map(function(x){ return x.textContent.trim(); }).join(' '),
+        alto: Math.round(r.height), meio: Math.abs(q.x - t.width / 2) < 3 && Math.abs(q.y - t.height / 2) < 3}; })()""" % (PORID[FURADOURO]['lo'], PORID[FURADOURO]['la']))
+    ver(not antes and pronto and d and d['nome'] == 'Praia do Furadouro' and d['nota'] == nota(f, FURADOURO) and d['meio'] and d['href'] == '/mapa/' and d['lido'] == 'Ver no mapa' and d['tag'] != 'BUTTON' and d['alto'] >= 120,
+        'só se carrega ao chegar lá, e mostra a praia ao meio com o nome e a nota (%s, %s)' % ((d or {}).get('nome'), (d or {}).get('nota')), 'o mapa pequeno: já carregado antes %s, pronto %s, %s' % (antes, pronto, d))
+    y = c.js('scrollY')
+    clicar(c, '#onde')
+    mapa_pronto(c)
+    mapa_parado(c)
+    e = etiqueta(c)
+    ver(ler(c)['caminho'] == '/mapa/' and ler(c)['vista'] == 'mapa' and e and e['nome'] == 'Praia do Furadouro' and c.js('__mapa.naVista(%d)' % PORID[FURADOURO]['i']), 'tocar nele abre o Mapa nessa praia',
+        'tocar no mapa pequeno deu %s, com a etiqueta %s' % (ler(c)['caminho'], e))
+    c.js('history.back()')
+    esperar(c, "document.body.dataset.vista === 'inicio'", 5)
+    esperar(c, 'Math.abs(scrollY - %d) < 4' % y, 3)
+    ver(abs(c.js('scrollY') - y) < 4, 'e Voltar devolve o cartão no sítio em que estava', 'Voltar deixou a página a %s px, e estava a %s' % (c.js('scrollY'), y))
+    fechar(c)
+    c = novo(390, 844)
+    escolher(c, FURADOURO)
+    c.js("scrollTo(0, 1e6)")
+    ver(esperar(c, "document.getElementById('onde').hidden", 5), 'sem WebGL não fica lá um quadro vazio', 'sem WebGL o quadro do «onde fica» continua à vista, vazio')
+
+
+# =========================================================================
+# O CARTÃO. Tempo escolhido à mão, para haver sempre dias bons, maus e assim-assim.
+BOM, MEIO, MAU = {'clima': 'bom'}, {'clima': 'meio'}, {'clima': 'mau'}
+
+
+def forcar(dias):
+    """O script que manda este tempo a todas as praias: {dia: {'manha': …, 'tarde': …}}."""
+    return 'window.__forcar = %s;' % json.dumps({'*': dias})
+
+
+# O anel do foco não pode ser cortado por quem o contém: devolve o que falta (px)
+# de cada lado, em cada antepassado que corta.
+_ANEL = r"""(function(e){ var cs = getComputedStyle(e), f = cs.outlineStyle === 'none' ? 0 : parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset), r = e.getBoundingClientRect(), maus = [];
+  for(var p = e.parentElement; p && p !== document.body; p = p.parentElement){ var s = getComputedStyle(p); if(s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+    var b = p.getBoundingClientRect(), x = b.left + p.clientLeft, y = b.top + p.clientTop;
+    var falta = Math.max(x - (r.left - f), r.right + f - (x + p.clientWidth), y - (r.top - f), r.bottom + f - (y + p.clientHeight));
+    if(falta > .6) maus.push((p.id ? '#' + p.id : '.' + p.className.split(' ')[0]) + ' corta-lhe ' + falta.toFixed(1) + ' px'); }
+  return {anel: f, maus: maus}; })(document.activeElement)"""
+
+_CARTAO_INTEIRO = r"""(function(){
+  var S = function(s, d){ return [].slice.call((d || document).querySelectorAll(s)); }, copia = document.getElementById('resultado').cloneNode(true);
+  S('#v-mare, #v-dia, #onde', copia).forEach(function(e){ e.remove(); });
+  var cel = S('#dias .dia').map(function(b){ var r = b.getBoundingClientRect();
+    return {y: Math.round(r.top), a: Math.round(r.height), l: Math.round(r.width), sai: S('*', b).some(function(e){ var q = e.getBoundingClientRect(); return q.width > 2 && (q.left < r.left - .5 || q.right > r.right + .5 || q.top < r.top - .5 || q.bottom > r.bottom + .5); })}; });
+  return { blocos: S('#v-partes .bloco').map(function(b){ var t = function(s){ return (b.querySelector(s) || {}).textContent; }; return [t('.bloco__nome'), t('.bloco__nota'), t('.bloco__palavra'), S('.bloco__icone svg', b).length, t('.visually-hidden')]; }),
+    horas: copia.textContent.match(/\b\d{1,2}\s?h(?:\d\d)?\b/g), cruz: (copia.textContent.match(/[✕✖✗×]/g) || []).join(''), cel: cel,
+    lado: document.documentElement.scrollWidth - innerWidth, painel: document.getElementById('lado').scrollWidth - document.getElementById('lado').clientWidth}; })()"""
+
+
+@seccao('6c', 'os seis dias no cartão: sempre a manhã e a tarde')
+def _():
+    f = notas()
+    for larg, alt, hora in ((375, 812, 10), (320, 640, 14), (1280, 900, 20)):
+        rot = '%d px, às %dh' % (larg, hora)
+        c = novo(larg, alt, hora=hora)
+        escolher(c, FURADOURO)
+        maus, conta = [], contas(FURADOURO)
+        for k in range(6):
+            clicar(c, '#dia-%d' % k)
+            parado(c)
+            d, x = ler(c), c.js(_CARTAO_INTEIRO)
+            certo = []
+            for j, q in enumerate('md'):
+                n, fim = nota(f, FURADOURO, k, q), PARTES[j]['fim']
+                pal = {'verde': 'Dia de praia', 'amarelo': 'Assim-assim', 'vermelho': 'Não vale a pena'}[cor(n)]
+                passou = k == 0 and hora >= fim
+                certo.append([PARTES[j]['nome'], str(n), 'Já passou' if passou else pal, 1,
+                              '%s: %s, nota %d em 100%s.' % (PARTES[j]['nome'], pal.lower(), n, ', já passou' if passou else '')])
+            if x['blocos'] != certo:
+                maus.append('dia %d: os blocos dizem %s, e deviam dizer %s' % (k, x['blocos'], certo))
+            if d['nota'] != conta[k]['n'] or d['nota'] > round(sum(p['n'] for p in conta[k]['partes']) / 2.0 + .01):
+                maus.append('dia %d: a nota %s não é a das partes %s' % (k, d['nota'], [p['n'] for p in conta[k]['partes']]))
+            if x['horas'] or x['cruz']:
+                maus.append('dia %d: o cartão tem horas (%s) ou uma cruz (%s), que saíram' % (k, x['horas'], x['cruz']))
+            if x['lado'] > 0 or x['painel'] > 0:
+                maus.append('dia %d: rola para o lado (%s px, o painel %s px)' % (k, x['lado'], x['painel']))
+            cel = x['cel']
+            # «Amanhã» é a palavra mais comprida, e a casa dele é maior; as outras são iguais.
+            if len({(q['y'], q['a']) for q in cel}) != 1 or len({q['l'] for q in cel[:1] + cel[2:]}) > 2 or min(q['l'] for q in cel) < 44 or any(q['sai'] for q in cel):
+                maus.append('dia %d: os seis dias não ficam em fila, com 44 px e o texto dentro: %s' % (k, cel))
+        ver(not maus, '%s: nos seis dias, a manhã e a tarde com nota, palavra e desenho; os dias em fila, com tudo dentro' % rot, '%s: %s' % (rot, ' | '.join(maus[:4])))
+        tecla(c, 'Tab')
+        aneis = []
+        for k in (0, 5):
+            c.js("document.getElementById('dia-%d').focus()" % k)
+            aneis.append(c.js(_ANEL))
+        ver(all(a['anel'] >= 2 and not a['maus'] for a in aneis), '%s: e o anel do foco vê-se inteiro nos dias' % rot, '%s: o anel do foco nos dias: %s' % (rot, aneis))
+        fechar(c)
+    # Nas tuas praias, que rolam para o lado, o anel também tem de caber, e o Tab tem
+    # de trazer para o ecrã a praia a que chega.
+    c = novo(375, 812, antes="localStorage.setItem('pm:favoritos', JSON.stringify([%s].map(function(i){ return {id: i, n: '', t: 1}; })));" % ', '.join(map(json.dumps, (FURADOURO, NAZARE, MATOSINHOS))))
+    esperar(c, "document.querySelectorAll('.fav').length === 3", 8)
+    c.js("document.getElementById('perto').focus()")
+    aneis, fora = [], []
+    for k in (0, 1, 2):
+        tecla(c, 'Tab')
+        esperar(c, "(function(r){ return r.left >= 0 && r.right <= innerWidth; })(document.activeElement.getBoundingClientRect())", 1.5)
+        x = c.js("(function(e){ var r = e.getBoundingClientRect(); return [e.className, Math.round(Math.max(-r.left, r.right - innerWidth))]; })(document.activeElement)")
+        if x[0] != 'fav' or x[1] > 0:
+            fora.append('a %d.ª fica %d px fora do ecrã' % (k + 1, x[1]))
+        c.js("document.activeElement.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'})")
+        time.sleep(.1)
+        aneis.append(c.js(_ANEL))
+    ver(all(a['anel'] >= 2 and not a['maus'] for a in aneis), 'e nas tuas praias', 'o anel do foco nas tuas praias não se vê inteiro: %s' % sorted({m for a in aneis for m in a['maus']}))
+    ver(not fora, 'e o Tab traz para o ecrã a praia a que chega', 'nas tuas praias, com o Tab, o foco vai para uma que não está à vista: %s' % ', '.join(fora))
+
+
+# O DIA PODE CHUMBAR COM AS DUAS PARTES SÃS: a chuva soma-se (1,2 mm de manhã e
+# 1,2 à tarde passam as duas, e o dia chumba nos 2). A nota tem de dizer o dia, e
+# as linhas da chuva têm de dizer porquê.
+@seccao('6d', 'o dia chumbado com as partes sãs')
+def _():
+    notas(None)
+    tempo = {0: {'manha': dict(BOM, mm=1.2, prob=5), 'tarde': dict(BOM, mm=1.2, prob=5)}, 1: BOM}
+    x = contas(FURADOURO, {'*': tempo})[0]
+    if not (x['vetos'] == ['chuva a sério'] and all(p['n'] >= 70 for p in x['partes'])):
+        erro('o tempo deste ensaio já não chumba o dia com as partes sãs: %s' % x)
+        return
+    c = novo(375, 812, antes=forcar(tempo))
+    d = escolher(c, FURADOURO)
+    ver(d['nota'] == x['n'] < 45 and d['cor'] == 'vermelho' and d['palavra'] == 'Hoje não' and [p['nota'] for p in d['partes']] == [p['n'] for p in x['partes']],
+        'o dia diz %s, «%s», com a manhã a %s e a tarde a %s' % (d['nota'], d['palavra'], d['partes'][0]['nota'], d['partes'][1]['nota']),
+        'o dia chumbado diz %s «%s» (%s), e devia dizer %s' % (d['nota'], d['palavra'], d['cor'], x['n']))
+    l = numeros(c, 'manha') + numeros(c, 'tarde')
+    ver([q['marca'] for q in l if q['nome'] == 'Chuva'] == [True, True], 'e a linha da chuva leva marca nas duas partes', 'o dia chumbou por chuva, e as linhas dela são %s' % [q for q in l if q['nome'] == 'Chuva'])
+
+
+def numeros(c, parte):
+    """Abre a parte (se não estiver aberta) e lê-lhe as linhas."""
+    if c.js("document.getElementById('cab-%s').getAttribute('aria-expanded')" % parte) != 'true':
+        clicar(c, '#cab-' + parte)
+    return c.js(r"""[].map.call(document.querySelectorAll('#nums-%s .nums__linha'), function(l){ var t = function(s){ var e = l.querySelector(s); return e ? e.textContent.trim().replace(/\s+/g, ' ') : null; }, m = l.querySelector('.nums__mau');
+      return {nome: t('.nums__nome'), valor: t('.nums__valor'), palavra: t('.nums__palavra'), extra: t('.nums__extra'), icone: l.querySelectorAll('.nums__icone svg').length, vista: l.getClientRects().length > 0,
+        marca: !!m && !!m.querySelector('svg') && !!m.getClientRects().length, dita: t('.visually-hidden')}; })""" % parte)
+
+
+@seccao('6d-bis', 'a chuva marca a linha dela')
+def _():
+    notas(None)
+    casos = ((1.8, None, 'chove de manhã'), (None, 2.4, 'chove só à tarde'), (.3, None, 'uma ameaça de 0,3 mm'), (.8, None, '0,8 mm sem veto nenhum'))
+    c = novo(375, 812, antes='window.__forcar = {};')
+    for m, t, rot in casos:
+        tempo = {0: {'manha': dict(BOM, mm=m or 0, prob=5), 'tarde': dict(BOM, mm=t or 0, prob=5)}, '*': BOM}
+        x = contas(FURADOURO, {'*': tempo})[0]
+        c.js("localStorage.clear(); sessionStorage.clear(); window.__forcar = {}")
+        c.cmd('Page.addScriptToEvaluateOnNewDocument', source=forcar(tempo))
+        ir(c, '/')
+        escolher(c, FURADOURO)
+        l = [[q for q in numeros(c, p) if q['nome'] == 'Chuva'][0] for p in ('manha', 'tarde')]
+        esp = ['Chuva' in p['marcas'] for p in x['partes']]
+        mm = [round(p['mm'], 1) for p in x['partes']]
+        # E a palavra não desmente os milímetros: «Sem chuva à vista · 1,8 mm» não pode sair.
+        ver([q['marca'] for q in l] == esp and all((q['extra'] == '· %s mm ao todo' % str(n).replace('.', ',')) == (n > 0) and (n == 0 or 'Sem chuva' not in q['palavra']) for q, n in zip(l, mm)),
+            '%s: marca %s; «%s» e «%s»' % (rot, ' e '.join(n for n, s in zip(('na manhã', 'na tarde'), esp) if s) or 'nenhuma', l[0]['palavra'], l[1]['palavra']),
+            '%s: com %s mm as linhas da chuva são %s, e deviam ter marca %s' % (rot, mm, l, esp))
+
+
+# OS NÚMEROS, dentro de cada parte: fechados à chegada, uma de cada vez, e nenhum
+# número sem a palavra ao lado.
+@seccao('6c-bis', 'os números de cada parte')
+def _():
+    notas()
+    for larg, alt in ((375, 812), (1280, 900)):
+        rot = '%d px' % larg
+        c = novo(larg, alt)
+        escolher(c, NAZARE)
+        d = c.js(r"""(function(){ var b = [].slice.call(document.querySelectorAll('button.bloco__cabeca')), p = document.getElementById('nums-manha');
+          return {altos: b.map(function(x){ return Math.round(x.getBoundingClientRect().height); }), exp: b.map(function(x){ return x.getAttribute('aria-expanded'); }), abertos: document.querySelectorAll('.bloco__numeros:not([hidden])').length,
+            papel: p.getAttribute('role'), nome: p.getAttribute('aria-label'), viva: p.getAttribute('aria-live'), manda: b[0].getAttribute('aria-controls'),
+            fontes: [].map.call(document.querySelectorAll('.rodape__fontes a'), function(a){ return a.textContent + ' ' + a.href; }).join(' | ') + ' ' + document.querySelector('.rodape__fontes').textContent}; })()""")
+        ver(d['exp'] == ['false', 'false'] and not d['abertos'] and min(d['altos']) >= 44 and [d['papel'], d['nome'], d['viva'], d['manda']] == ['group', 'Números da manhã', 'off', 'nums-manha'],
+            '%s: à chegada estão fechados, com cabeças de %s px' % (rot, d['altos']), '%s: os números à chegada: %s' % (rot, d))
+        ver('Open-Meteo' in d['fontes'] and 'open-meteo.com' in d['fontes'] and 'DWD' in d['fontes'], '%s: no rodapé, de onde vêm (Open-Meteo e DWD)' % rot, '%s: o rodapé não diz de onde vêm os dados: %s' % (rot, d['fontes']))
+
+        maus, conta, agua, ordem = [], contas(NAZARE), [], ['Sol', 'Calor', 'Vento', 'Água do mar', 'Chuva']
+        for k in range(6):
+            clicar(c, '#dia-%d' % k)
+            for j, p in enumerate(('manha', 'tarde')):
+                l = numeros(c, p)
+                if [q['nome'] for q in l] != ordem:
+                    maus.append('dia %d, %s: as linhas são %s' % (k, p, [q['nome'] for q in l]))
+                    continue
+                for q in l:
+                    if not (re.search(r'\d.*(%|°C|km/h)$', q['valor'] or '') and (q['palavra'] or '').strip(' ·') and q['icone'] == 1 and q['vista']) or '—' in str(q):
+                        maus.append('dia %d, %s: a linha %s está incompleta: %s' % (k, p, q['nome'], q))
+                    if q['marca'] != (q['nome'] in conta[k]['partes'][j]['marcas']) or q['marca'] != (q['dita'] == ', ponto fraco'):
+                        maus.append('dia %d, %s: a marca em %s está %s, e devia estar %s' % (k, p, q['nome'], q['marca'], q['nome'] in conta[k]['partes'][j]['marcas']))
+                agua.append(l[3]['valor'])
+            e = c.js("[document.querySelectorAll('.bloco__numeros:not([hidden])').length, document.getElementById('cab-manha').getAttribute('aria-expanded'), document.getElementById('cab-tarde').getAttribute('aria-expanded')]")
+            if e != [1, 'false', 'true']:
+                maus.append('dia %d: abrir a tarde não fechou a manhã: %s' % (k, e))
+            if agua[-1] != agua[-2]:
+                maus.append('dia %d: a água é do dia, e as partes dizem %s e %s' % (k, agua[-2], agua[-1]))
+        marcas = sum(len(p['marcas']) for x in conta for p in x['partes'])
+        ver(not maus and marcas > 5, '%s: nos seis dias, cinco linhas em ordem, cada uma com número, palavra e desenho, e as %d marcas no sítio' % (rot, marcas),
+            '%s: %d defeitos nos números: %s' % (rot, len(maus), maus[:4]))
+        g = c.js("(function(a){ return [a.textContent, a.getAttribute('href'), /mais pesa/.test(document.getElementById('v-partes').textContent)]; })(document.querySelector('#nums-tarde .nums__ordem a'))")
+        ver(g == ['Como isto decide', '/metodologia/', False], '%s: e o caminho para «%s»' % (rot, g[0]), '%s: a ligação do fim dos números é %s' % (rot, g))
+
+        # Fechar, com um segundo toque e com Escape; e mudar de dia não fecha.
+        clicar(c, '#cab-tarde')
+        fechou = c.js("document.querySelectorAll('.bloco__numeros:not([hidden])').length") == 0
+        clicar(c, '#cab-manha')
+        tecla(c, 'Tab')
+        tecla(c, 'Escape')
+        ver(fechou and c.js("document.querySelectorAll('.bloco__numeros:not([hidden])').length") == 0 and foco(c) == '#cab-manha', '%s: fecham com outro toque e com Escape, que devolve o foco' % rot,
+            '%s: o segundo toque fechou: %s; depois do Escape o foco está em %s' % (rot, fechou, foco(c)))
+        clicar(c, '#dia-2')
+        clicar(c, '#cab-tarde')
+        clicar(c, '#dia-3')
+        a = ler(c)
+        # A mesma praia outra vez não é um pedido novo: fica o dia e a parte.
+        escolher(c, NAZARE)
+        b = ler(c)
+        ver(a['partes'][1]['aberto'] and b['partes'][1]['aberto'] and [x['sel'] for x in b['dias']].index(True) == 3, '%s: mudar de dia, ou escolher a mesma praia, deixa a tarde aberta' % rot,
+            '%s: depois de mudar de dia a tarde está %s; depois de escolher a mesma praia %s, no dia %s' % (rot, a['partes'][1]['aberto'], b['partes'][1]['aberto'], [x['sel'] for x in b['dias']].index(True)))
+        escolher(c, MATOSINHOS)
+        ver(not any(p['aberto'] for p in ler(c)['partes']), '%s: e outra praia abre com eles fechados' % rot, '%s: outra praia abriu com os números da anterior abertos' % rot)
+        # O ecrã não salta: abrir, trocar e fechar não rola nada.
+        rolado = "%s" % ('Math.round(scrollY)' if c.movel else "Math.round(document.getElementById('lado').scrollTop)")
+        clicar(c, '#cab-manha')
+        c.js("document.getElementById('cab-tarde').scrollIntoView({block: 'center', behavior: 'instant'})")
+        ys = [c.js(rolado)]
+        for alvo in ('#cab-tarde', '#cab-tarde', '#cab-manha'):
+            c.js("document.querySelector('%s').click()" % alvo)
+            time.sleep(.12)
+            ys.append(c.js(rolado))
+        teto = c.js("(function(e){ return Math.round(e.scrollHeight - e.clientHeight); })(%s)" % ('document.documentElement' if c.movel else "document.getElementById('lado')"))
+        ver(all(abs(y - min(ys[0], max(teto, y))) <= 1 for y in ys[1:]), '%s: abrir e fechar não faz a página saltar' % rot, '%s: a abrir e a fechar, a página foi de %s para %s' % (rot, ys[0], ys[1:]))
+        fechar(c)
+
+
+# A MARÉ: só horas (o zero desta fonte não é o das tabelas), nas palavras do
+# Instituto Hidrográfico, e o desenho à escala do ecrã.
+@seccao('6g', 'a maré')
+def _():
+    notas()
+    c = novo(390, 900)
+    escolher(c, FURADOURO)
+    maus, vistos = [], 0
+    # A maré de ensaio enche de 12,4206 em 12,4206 horas, a contar da latitude, e o
+    # modelo soma-lhe meia hora (a fonte carimba o início de cada hora): sabe-se a
+    # que horas tem de estar cheia.
+    la, ciclo = PORID[FURADOURO]['la'] + .5, 12.4206
+    for k in range(6):
+        clicar(c, '#dia-%d' % k)
+        d = c.js(r"""(function(){ var s = document.getElementById('v-mare-svg'), S = function(q){ return [].slice.call(s.querySelectorAll(q)); }, r = s.getBoundingClientRect(), vb = s.getAttribute('viewBox').split(' ').map(Number);
+          var h = S('.mare__hora').map(function(t){ var b = t.getBoundingClientRect(); return {t: t.textContent, e: b.left, d: b.right, c: b.top, f: b.bottom}; }), ch = [];
+          h.forEach(function(a, i){ h.slice(i + 1).forEach(function(b){ if(a.d > b.e && b.d > a.e && a.f > b.c && b.f > a.c) ch.push(a.t + ' x ' + b.t); }); });
+          return {visivel: !document.getElementById('v-mare').hidden, texto: document.getElementById('v-mare-txt').textContent, pontos: S('.mare__ponto').length, horas: h.map(function(x){ return x.t; }), curva: (S('.mare__linha')[0] || s).getAttribute('d') || '',
+            rotulo: s.getAttribute('aria-labelledby'), janelas: S('.mare__janela').map(function(x){ return +x.getAttribute('width'); }), util: vb[2] - 28, ex: r.width / vb[2], ey: r.height / vb[3], choques: ch,
+            fora: h.filter(function(x){ return x.e < r.left - 1 || x.d > r.right + 1 || x.c < r.top - 1 || x.f > r.bottom + 1; }).length, largura: Math.round(r.width), blocos: Math.round(document.querySelector('.partes__blocos').getBoundingClientRect().width)}; })()""")
+        t = d['texto']
+        ext = re.findall(r'(preia|baixa)-mar às (\d\d)h(\d\d)', t)
+        certos = sorted([(la + ciclo * n / 2.0 - 24 * k, 'baixa' if n % 2 else 'preia') for n in range(-10, 30) if 0.6 < la + ciclo * n / 2.0 - 24 * k < 22.4])
+        dita = [(int(h) + int(m) / 60.0, q) for q, h, m in ext if .6 < int(h) + int(m) / 60.0 < 22.4]
+        vistos += 1
+        for mau, porque in ((not d['visivel'], 'não aparece'), (re.search(r'\d\s*m\b|maré alta|maré baixa', t), 'fala em metros, ou em maré alta: %r' % t),
+                            (not t.startswith('Maré: ') or len(ext) < 3, 'o texto é %r' % t), (any(a[0] == b[0] for a, b in zip(ext, ext[1:])), 'duas seguidas do mesmo lado: %r' % t),
+                            (len(dita) != len(certos) or any(a[1] != b[1] or abs(a[0] - b[0]) > .25 for a, b in zip(dita, certos)), 'as horas são %r, e a maré de ensaio pede %s' % (t, [(round(a, 1), q) for a, q in certos])),
+                            (len(d['curva']) < 200, 'a curva está vazia'), (d['pontos'] != len(ext) or d['horas'] != ['%sh%s' % x[1:] for x in ext], 'o desenho tem %s pontos e as horas %s, para %r' % (d['pontos'], d['horas'], t)),
+                            (d['rotulo'] != 'v-mare-txt', 'o desenho não aponta para o texto'), (d['choques'] or d['fora'], 'horas umas por cima das outras (%s) ou fora do desenho (%s)' % (d['choques'], d['fora'])),
+                            (abs(d['ex'] - 1) > .02 or abs(d['ey'] - 1) > .02, 'o desenho está esticado (x%.2f, y%.2f)' % (d['ex'], d['ey'])), (abs(d['largura'] - d['blocos']) > 1, 'mede %d px e as partes %d' % (d['largura'], d['blocos'])),
+                            (len(d['janelas']) != 1 or abs(d['janelas'][0] - d['util'] * (PARTES[-1]['fim'] - PARTES[0]['ini']) / 23.0) > 1.5, 'a faixa do dia de praia mede %s px' % d['janelas'])):
+            if mau:
+                maus.append('dia %d: a maré %s' % (k, porque))
+    ver(not maus and vistos == 6, 'nos seis dias, à hora certa, a alternar, sem metros, e com o desenho a condizer («%s»)' % t, '%s' % maus[:4])
+    tamanho(c, 1280, 900)
+    e = esperar(c, r"""(function(){ var s = document.getElementById('v-mare-svg'), r = s.getBoundingClientRect(), vb = s.getAttribute('viewBox').split(' ').map(Number); return Math.abs(r.width / vb[2] - 1) < .02 && r.width; })()""", 5)
+    ver(e, 'e ao mudar a largura do ecrã volta a desenhar-se à escala (%s px)' % round(e or 0), 'a 1280 px o desenho da maré ficou à escala da largura de antes')
+
+
+# O AVISO DE SEGURANÇA é a única coisa no ecrã que pode impedir alguém de se
+# magoar: nomeia os perigos, e só eles, e sai quando o perigo sai.
+@seccao('6e', 'o aviso de segurança')
+def _():
+    notas(None)
+    tempo = {0: dict(BOM, codigo=95, prob=85, mm=2.6), 1: dict(BOM, codigo=95, ondas=3.2), 2: dict(BOM, codigo=95), '*': BOM}
+    x = contas(FURADOURO, {'*': tempo})
+    c = novo(375, 812, antes=forcar(tempo))
+    escolher(c, FURADOURO)
+    _AV = r"""(function(a){ var cs = getComputedStyle(a), b = a.getBoundingClientRect(); return {visto: !a.hidden && b.height > 20, classe: a.className, texto: a.innerText.replace(/\s+/g, ' ').trim(), svg: a.querySelectorAll('svg').length, fundo: cs.backgroundColor, cor: cs.color}; })(document.getElementById('v-aviso'))"""
+    for k, dizer, calar in ((0, ['trovoada', 'sai da água'], ['chuva']), (1, ['mar muito cavado e pode haver trovoada', 'sai da água'], []), (2, ['trovoada', 'sai da água'], ['mar'])):
+        clicar(c, '#dia-%d' % k)
+        a = c.js(_AV)
+        ver(x[k]['perigos'] and a['visto'] and 'veredicto__aviso--perigo' in a['classe'] and a['svg'] == 1 and a['texto'].startswith('Aviso de segurança: ') and all(p in a['texto'] for p in dizer) and not any(p in a['texto'] for p in calar),
+            'com %s: «%s»' % (', '.join(x[k]['vetos'] + x[k]['perigos']), a['texto']), 'com %s o aviso está %s' % (x[k]['vetos'] + x[k]['perigos'], a))
+    vermelho = c.js("getComputedStyle(document.getElementById('v-aviso')).backgroundColor")
+    ver(vermelho != 'rgba(0, 0, 0, 0)' and vermelho != a['cor'], 'dentro de uma caixa só dele', 'a caixa do aviso não tem cor: %s' % a)
+    # Trovoada num dia que, de resto, é bom: o aviso aparece ao lado de «Dia de praia».
+    ver(ler(c)['palavra'] == 'Dia de praia', 'e aparece mesmo num dia de praia', 'com trovoada e bom tempo o cartão diz «%s»' % ler(c)['palavra'])
+    clicar(c, '#dia-3')
+    a = c.js(_AV)
+    ver(not a['visto'] and not a['texto'] and 'perigo' not in a['classe'], 'no dia seguinte, sem perigo, sai por completo', 'num dia sem perigo o aviso ficou: %s' % a)
+
+
+# =========================================================================
+# «PERTO DE MIM». Quem está em Bragança tem uma praia de rio a poucos quilómetros:
+# mostrar-lhe só mar era a única coisa que este botão não podia fazer.
+def _a_km(la, lo, p):
+    r = math.radians
+    h = math.sin(r(p['la'] - la) / 2) ** 2 + math.cos(r(la)) * math.cos(r(p['la'])) * math.sin(r(p['lo'] - lo) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(h))
+
+
+@seccao('6j', '«perto de mim»')
+def _():
+    f = notas()
+    for larg, alt in ((390, 844), (1280, 900)):
+        rot = '%d px' % larg
+        c = novo(larg, alt, webgl=True)
+        if not c.movel:
+            mapa_pronto(c)
+        autorizar(c, 41.8061, -6.7567)
+        clicar(c, '#perto')
+        esperar(c, "document.querySelectorAll('#sugestoes [data-i]').length", 10)
+        s = sugestoes(c)
+        certos = sorted(PRAIAS, key=lambda p: _a_km(41.8061, -6.7567, p))[:6]
+        km = _a_km(41.8061, -6.7567, certos[0])
+        ver(len(s) == 7 and s[0]['titulo'] and s[0]['meta'] == 'Mais perto de ti' and {x['i'] for x in s[1:]} == {p['i'] for p in certos} and s[1]['i'] == certos[0]['i'] and km < 60
+            and re.search(r' · %d km$' % round(km), s[1]['meta']) and all(x['nota'] == str(nota(f, PRAIAS[x['i']]['id'])) for x in s[1:]) and foco(c) == '#procura',
+            '%s: em Bragança, as seis mais perto, a primeira a %d km (%s), cada uma com a nota' % (rot, km, certos[0]['n']), '%s: em Bragança «perto de mim» deu %s, com o foco em %s' % (rot, s, foco(c)))
+        if not c.movel:
+            mapa_parado(c)
+            ver(c.js("__mapa.visiveis().length === 0 || !__mapa.emCasa()") and c.js("(function(e, m){ if(!e) return false; var a = e.getBoundingClientRect(), b = m.getBoundingClientRect(); return a.left > b.left && a.right < b.right && a.top > b.top && a.bottom < b.bottom; })(document.querySelector('#mapa .aqui'), document.getElementById('mapa'))"),
+                '%s: e o mapa vai lá, com o sítio marcado' % rot, '%s: o mapa não foi até quem carregou no alfinete' % rot)
+        tecla(c, 'Enter')
+        ver(cartao(c, certos[0]['id'])['praia'] == certos[0]['n'], '%s: e o Enter abre a primeira' % rot, '%s: o Enter não abriu a mais perto' % rot)
+        # Longe de tudo, e sem autorização: diz-se, e a lista não se abre. De página
+        # nova, porque o site aceita uma posição com cinco minutos.
+        c.js("localStorage.clear()")
+        ir(c, '/')
+        c.cmd('Emulation.setGeolocationOverride', latitude=48.8566, longitude=2.3522, accuracy=20)
+        clicar(c, '#perto')
+        esperar(c, "document.getElementById('procura-estado').textContent", 8)
+        ver(ler(c)['estado'] == 'Não há praias perto de ti.' and not sugestoes(c), '%s: em Paris, «%s»' % (rot, ler(c)['estado']), '%s: em Paris diz «%s», com %d sugestões' % (rot, ler(c)['estado'], len(sugestoes(c))))
+        c.cmd('Browser.setPermission', permission={'name': 'geolocation'}, setting='denied', origin=c.base)
+        ir(c, '/')
+        clicar(c, '#perto')
+        esperar(c, "/Sem acesso/.test(document.getElementById('procura-estado').textContent)", 8)
+        ver(ler(c)['estado'] == 'Sem acesso à localização.' and not sugestoes(c) and not c.js("document.getElementById('perto').hasAttribute('aria-busy')"), '%s: sem autorização, «%s»' % (rot, ler(c)['estado']),
+            '%s: sem autorização diz «%s»' % (rot, ler(c)['estado']))
+        if c.movel:
+            # No Mapa do telemóvel não há lista: leva-se o mapa até lá.
+            ir(c, '/mapa/')
+            mapa_pronto(c)
+            autorizar(c, 41.17, -8.68)
+            clicar(c, '#perto')
+            esperar(c, "!!document.querySelector('#mapa .aqui')", 10)
+            mapa_parado(c)
+            x = c.js("[__mapa.visiveis().indexOf(%d) >= 0, __mapa.mapa.getZoom() > 9, location.pathname]" % PORID[MATOSINHOS]['i'])
+            ver(x == [True, True, '/mapa/'] and not sugestoes(c), '%s: no Mapa, leva o mapa até lá, sem lista por cima' % rot,
+                '%s: no Mapa, «perto de mim» em Matosinhos (tem a praia à vista, está de perto, e onde): %s, com %d sugestões' % (rot, x, len(sugestoes(c))))
+        fechar(c)
+
+
+# A NOTA DA LISTA É A DO CARTÃO. O ficheiro das notas tem horas; o que se pede
+# agora manda. Aqui o ficheiro diz OUTRAS notas de propósito.
+@seccao('6k', 'a nota das listas é a do cartão')
+def _():
+    f, outras = notas('boas'), notas('outras')
+    # Espalhadas: rio, ilhas, norte e sul.
+    favs = ['40.3273,-7.6784', '41.0263,-8.2323', '37.6462,-7.6521', '32.6795,-17.1053', '33.0246,-16.3796', '37.8167,-25.5484', MATOSINHOS, '37.0752,-8.1323']
+    favs = [i for i in favs if i in PORID]
+    c = novo(1280, 900, antes="if(!localStorage.getItem('pm:favoritos')) localStorage.setItem('pm:favoritos', %s);" % json.dumps(json.dumps([{'id': i, 'n': PORID[i]['n'], 't': 1} for i in favs])))
+    _T = "[].map.call(document.querySelectorAll('.fav'), function(b){ return [b.dataset.id, +b.querySelector('.pas').textContent, (b.querySelector('.pas').className.match(/pas--(\\w+)/) || [])[1], b.getAttribute('aria-label')]; })"
+    certo = [[i, nota(f, i), cor(nota(f, i))] for i in favs]
+    esperar(c, '%s.every(function(x, i){ return x[1] === %s[i]; })' % (_T, json.dumps([x[1] for x in certo])), 12)
+    t = c.js(_T)
+    ver([x[:3] for x in t] == certo and all(x[3].endswith('nota %d' % x[1]) for x in t) and len(favs) >= 6, 'as %d guardadas têm a nota pedida agora, e não a do ficheiro' % len(favs), 'as tuas praias dizem %s, e a previsão de agora é %s' % (t, certo))
+    # A lista, ao abrir: as do ficheiro, que é o que há para as outras.
+    l = c.js(_LISTA)
+    ver(l and all(x['nota'] == nota(f if PRAIAS[x['i']]['id'] in favs else outras, PRAIAS[x['i']]['id']) for x in l), 'e em «As melhores», as que não se pediram levam a do ficheiro', 'a lista diz %s' % l)
+    maus = []
+    for i, n, k in certo:
+        clicar(c, '.fav[data-id="%s"]' % i)
+        d = cartao(c, i)
+        if (d['nota'], d['cor']) != (n, k):
+            maus.append('%s: na lista %s (%s), no cartão %s (%s)' % (d['praia'], n, k, d['nota'], d['cor']))
+    ver(not maus, 'e cada uma abre com a mesma nota e a mesma cor no cartão', ' | '.join(maus))
+    # Na procura: antes de a abrir, a do ficheiro; depois, a do cartão.
+    escrever(c, PORID[NAZARE]['n'])
+    antes = [x['nota'] for x in sugestoes(c) if x['i'] == PORID[NAZARE]['i']]
+    d = escolher(c, NAZARE)
+    escrever(c, PORID[NAZARE]['n'])
+    depois = [x['nota'] for x in sugestoes(c) if x['i'] == PORID[NAZARE]['i']]
+    ver(antes == [str(nota(outras, NAZARE))] and d['nota'] == nota(f, NAZARE) and depois == [str(d['nota'])], 'na procura, a nota passa à do cartão assim que se abre (%s, e era %s)' % (depois[0], antes[0]),
+        'na procura a Nazaré tinha %s, o cartão diz %s, e a procura depois %s' % (antes, d['nota'], depois))
+    fechar(c)
+    # No Mapa do telemóvel, a praia em que se toca passa à nota de agora: é a que o
+    # cartão vai dizer a seguir.
+    c = novo(390, 844, webgl=True, pagina='/mapa/')
+    mapa_pronto(c)
+    escrever(c, PORID[FURADOURO]['n'])
+    clicar(c, '#sugestoes [data-i="%d"]' % PORID[FURADOURO]['i'])
+    certas = [nota(f, FURADOURO, k) for k in range(6)]
+    esperar(c, "(document.querySelector('#mapa .etiqueta .pas') || {}).textContent === '%d'" % certas[0], 8)
+    mapa_parado(c)
+    e, dias = etiqueta(c) or {}, [x['nota'] for x in ler(c)['dias']]
+    clicar(c, '#mapa .etiqueta')
+    d = cartao(c, FURADOURO)
+    ver(e.get('nota') == certas[0] and dias == certas and d['nota'] == certas[0], 'e no Mapa do telemóvel, a etiqueta e os dias dizem o mesmo que o cartão (%d)' % certas[0],
+        'no Mapa do telemóvel, o Furadouro tem %s e os dias %s; o cartão diz %s, e a previsão de agora é %s' % (e.get('nota'), dias, d['nota'], certas))
+
+
+# DUAS PRAIAS SEGUIDAS, com a rede lenta. O nome, os números, o endereço e a praia
+# guardada têm de ser sempre todos da mesma.
+def coerente(c, f):
+    """O cartão à vista tem os números da praia e do dia que ele próprio diz? Devolve o que está mal."""
+    d = ler(c)
+    if not d['aberto'] or d['nota'] is None:
+        return None
+    # O dia vem escrito a seguir ao concelho («Ovar · amanhã, 23»); hoje não se escreve.
+    k = next((j for j in range(6) if d['dia'].endswith(', %d' % (AGORA + timedelta(days=j)).day)), None if ' · ' in d['dia'] else 0)
+    certas = next([nota(f, p['id'], j) for j in range(6)] for p in PRAIAS if p['n'] == d['praia'])
+    dias = [x['nota'] for x in d['dias']]
+    if k is None or d['nota'] != certas[k] or dias not in (certas, [None] * 6):
+        de = [p['n'] for p in (PORID[FURADOURO], PORID[NAZARE], PORID[MATOSINHOS]) if d['nota'] in [nota(f, p['id'], j) for j in range(6)]]
+        return 'o cartão diz «%s», «%s», com a nota %s (é de %s), e a dela é %s; os dias %s' % (d['praia'], d['dia'], d['nota'], ' ou de '.join(de) or 'ninguém', None if k is None else certas[k], dias)
+    return None
+
+
+@seccao('6h', 'duas praias seguidas, com a rede lenta')
+def _():
+    f = notas()
+    so = lambda id: "function(u){ return u.indexOf('latitude=%s&') > 0; }" % PORID[id]['la']
+    for rot, como in (('com as notas do servidor', 'boas'), ('sem as notas do servidor', None)):
+        notas(como)
+        c = novo(1280, 900)
+        i, j = PORID[FURADOURO], PORID[MATOSINHOS]
+        escolher(c, NAZARE)
+
+        def pede(p):
+            escrever(c, p['n'])
+            clicar(c, '#sugestoes [data-i="%d"]' % p['i'])
+        # A resposta da primeira chega depois da da segunda.
+        c.js("__rede.atraso = function(u){ return (%s)(u) ? 2500 : 25; }" % so(FURADOURO))
+        pede(i)
+        pede(j)
+        cartao(c, MATOSINHOS)
+        esperar(c, "Date.now() - Math.max.apply(0, __pedidos.filter(function(p){ return (%s)(p.u); }).map(function(p){ return p.t; })) > 3000" % so(FURADOURO), 8)
+        d = ler(c)
+        ver(d['praia'] == j['n'] and [x['nota'] for x in d['dias']] == [nota(f, MATOSINHOS, k) for k in range(6)] and d['guardada'] == MATOSINHOS and d['caminho'] == '/%s/' % ID_SLUG[MATOSINHOS],
+            '%s: a resposta atrasada da praia abandonada não escreve por cima' % rot, '%s: escolheu-se o Furadouro e logo Matosinhos, e ficou %s com %s, guardada %s, em %s'
+            % (rot, d['praia'], [x['nota'] for x in d['dias']], d['guardada'], d['caminho']))
+        # Enquanto a nova não chega, muda-se de dia: os números não podem passar a
+        # ser de uma com o nome da outra.
+        c.js("Object.keys(sessionStorage).forEach(function(k){ sessionStorage.removeItem(k); }); __rede.atraso = 2500;")
+        pede(i)
+        clicar(c, '#dia-1')
+        time.sleep(.2)
+        mal = coerente(c, f)
+        ver(not mal, '%s: mudar de dia à espera da nova não troca os números' % rot, '%s: com Matosinhos aberta escolheu-se o Furadouro e, à espera da previsão, carregou-se em amanhã: %s' % (rot, mal))
+        # Sem nota nenhuma dela, o cartão já é da nova, a dizer que espera: nem
+        # os números da anterior, nem a estrela a guardar a praia errada.
+        if not como:
+            d = ler(c)
+            ver(d['praia'] == i['n'] and d['nota'] is None and d['palavra'] == 'A ver como está…' and not d['partes'] and not d['cor'] and not d['estado'],
+                '%s: à espera, o cartão já é da nova, e diz «%s»' % (rot, d['palavra']), '%s: à espera do Furadouro, o cartão é %s, com %s, «%s», as partes %s e a cor %s; por cima diz «%s»'
+                % (rot, d['praia'], d['nota'], d['palavra'], d['partes'], d['cor'], d['estado']))
+        d = cartao(c, FURADOURO)
+        ver(d['nota'] == nota(f, FURADOURO, 1), '%s: e quando chega é a do dia escolhido' % rot, '%s: quando chegou, o cartão ficou com %s, e a nota de amanhã é %s' % (rot, d['nota'], nota(f, FURADOURO, 1)))
+        # Fechar antes de a resposta chegar: ela não pode reabrir o cartão.
+        if como:
+            c.js("Object.keys(sessionStorage).forEach(function(k){ sessionStorage.removeItem(k); })")
+            pede(j)
+            clicar(c, '#v-fechar')
+            time.sleep(3)
+            d = ler(c)
+            ver(not d['aberto'] and d['caminho'] == '/' and not d['guardada'], '%s: fechar antes de ela chegar não a reabre' % rot, '%s: fechou-se o cartão antes da resposta, e ficou %s em %s' % (rot, d['praia'], d['caminho']))
+        fechar(c)
+
+        # A NOVA FALHA: a antiga não pode ficar no ecrã a fazer-se passar por ela.
+        c = novo(1280, 900)
+        escolher(c, NAZARE)
+        c.js("Object.keys(sessionStorage).forEach(function(k){ sessionStorage.removeItem(k); }); __rede = {atraso: 25, falhar: true};")
+        pede(i)
+        esperar(c, "/rede|consegui/.test(document.getElementById('procura-estado').textContent + document.getElementById('v-antiga').textContent)", 8)
+        d = ler(c)
+        if como:
+            ver(d['praia'] == i['n'] and d['nota'] == nota(f, FURADOURO, 0) and re.match(r'Sem rede\. Previsão das 09h00\.$', d['antiga'] or ''), '%s: se a nova falha, fica com as do servidor, e diz «%s»' % (rot, d['antiga']),
+                '%s: a nova falhou, e o cartão é %s com %s, a dizer «%s»' % (rot, d['praia'], d['nota'], d['antiga']))
+        else:
+            ver(not d['aberto'] and 'Não consegui' in d['estado'] and [x['nota'] for x in d['dias']] == [None] * 6, '%s: se a nova falha, a antiga sai e diz-se porquê' % rot, '%s: a nova falhou, e no ecrã ficou %s com %s; diz «%s»'
+                % (rot, d['praia'], d['nota'], d['estado']))
+        # A FALHA ATRASADA da que se abandonou não toca na que está bem.
+        c.js("localStorage.clear(); __rede = {atraso: function(u){ return (%s)(u) ? 1500 : 25; }, falhar: %s};" % (so(FURADOURO), so(FURADOURO)))
+        pede(i)
+        pede(j)
+        cartao(c, MATOSINHOS)
+        time.sleep(2)
+        d = ler(c)
+        ver(d['praia'] == j['n'] and d['nota'] == nota(f, MATOSINHOS) and not d['estado'] and not d['antiga'], '%s: o erro atrasado da abandonada não toca no cartão' % rot, '%s: depois do erro atrasado ficou %s com %s, a dizer «%s» «%s»'
+            % (rot, d['praia'], d['nota'], d['estado'], d['antiga']))
+        fechar(c)
+
+
+# SEM AS NOTAS DO SERVIDOR (o Worker falhou) tudo continua, com notas pedidas na
+# hora; SEM REDE diz-se, com o botão que resolve; COM RESERVA mostra-se, e diz-se
+# de que horas é. Uma previsão velha nunca passa por nova.
+@seccao('6l', 'sem as notas do servidor, sem rede, e com reserva')
+def _():
+    f = notas()
+    notas(None)
+    for larg, alt in ((390, 844), (1280, 900)):
+        rot = '%d px' % larg
+        lista = "document.querySelectorAll('%s').length" % ('#retrato .pas' if larg < 1000 else '#melhores .melhor')
+        c = novo(larg, alt)
+        ok = esperar(c, lista + ' >= 5', 15)
+        time.sleep(1)
+        n = c.js("__pedidos.filter(function(p){ return /^https:\\/\\/api/.test(p.u); }).reduce(function(s, p){ return s + p.n; }, 0)")
+        vistas = c.js("[].map.call(document.querySelectorAll('%s'), function(e){ return +e.textContent; })" % ('#retrato .pas text' if larg < 1000 else '#melhores .pas'))
+        ver(ok and 40 <= n <= 144 and set(vistas) <= {nota(f, p['id']) for p in PRAIAS if p['m']}, '%s: sem o ficheiro das notas pede uma amostra (%d praias) e mostra %s' % (rot, n, vistas),
+            '%s: sem o ficheiro das notas pediu %s praias e mostra %s; diz «%s»' % (rot, n, vistas, ler(c)['estado']))
+        d = escolher(c, FURADOURO)
+        ver(d['nota'] == nota(f, FURADOURO) and [x['nota'] for x in d['dias']] == [nota(f, FURADOURO, k) for k in range(6)], '%s: e uma praia abre à mesma' % rot, '%s: sem o ficheiro das notas o Furadouro diz %s' % (rot, d))
+        fechar(c)
+
+        # Sem rede nenhuma, à primeira visita: a mensagem, e o botão que resolve.
+        c = novo(larg, alt, antes='__rede.falhar = true;')
+        esperar(c, "!!document.querySelector('.procura__outra')", 15)
+        d = ler(c)
+        ver(d['estado'] == 'Não consegui ir buscar a previsão. Tentar outra vez' and c.js("document.querySelector('.procura__outra').tagName") == 'BUTTON', '%s: sem rede: «%s»' % (rot, d['estado']), '%s: sem rede nenhuma o ecrã diz «%s»' % (rot, d['estado']))
+        clicar(c, '.procura__outra')
+        esperar(c, "!!document.querySelector('.procura__outra')", 15)
+        ver('Não consegui' in ler(c)['estado'], '%s: e se continua sem rede, volta a dizê-lo' % rot, '%s: carregou-se em «Tentar outra vez» ainda sem rede, e o ecrã ficou a dizer «%s»' % (rot, ler(c)['estado']))
+        c.js('__rede.falhar = false')
+        if c.js("!!document.querySelector('.procura__outra')"):
+            clicar(c, '.procura__outra')
+        ok = esperar(c, lista + ' >= 5', 15)
+        esperar(c, "!document.getElementById('procura-estado').textContent", 3)
+        ver(ok and not ler(c)['estado'], '%s: quando a rede volta, o botão resolve' % rot, '%s: a rede voltou, carregou-se em «Tentar outra vez», e ficaram %s notas no ecrã com a mensagem «%s»' % (rot, c.js(lista), ler(c)['estado']))
+        # Com uma praia escolhida, o mesmo.
+        c.js("localStorage.clear(); sessionStorage.clear(); __rede.falhar = true")
+        escrever(c, PORID[NAZARE]['n'])
+        clicar(c, '#sugestoes [data-i="%d"]' % PORID[NAZARE]['i'])
+        esperar(c, "!!document.querySelector('.procura__outra')", 15)
+        d = ler(c)
+        ver(not d['aberto'] and 'Não consegui' in d['estado'] and d['caminho'] == '/%s/' % ID_SLUG[NAZARE], '%s: uma praia sem rede e sem reserva diz o mesmo' % rot, '%s: a Nazaré sem rede: %s' % (rot, d))
+        c.js('__rede.falhar = false')
+        clicar(c, '.procura__outra')
+        d = cartao(c, NAZARE)
+        ver(d['nota'] == nota(f, NAZARE) and not d['estado'] and not d['antiga'], '%s: e o botão traz o cartão dela' % rot, '%s: depois de «Tentar outra vez»: %s' % (rot, d))
+        fechar(c)
+
+    # COM RESERVA. A página volta a abrir sem rede: a previsão é a que ficou, e diz-se
+    # de que horas; no dia seguinte diz-se também o dia, e os dias acertam-se.
+    c = novo(390, 844)
+    escolher(c, FURADOURO)
+    c.js('sessionStorage.clear()')
+    c.cmd('Page.addScriptToEvaluateOnNewDocument', source='window.__rede.falhar = true;')
+    ir(c, '/')
+    d = cartao(c, FURADOURO)
+    ver(re.match(r'Sem rede\. Previsão das 10h\d\d\.$', d['antiga'] or '') and [x['nota'] for x in d['dias']] == [nota(f, FURADOURO, k) for k in range(6)] and len(numeros(c, 'manha')) == 5,
+        'com reserva: «%s», com o cartão inteiro' % d['antiga'], 'com reserva o cartão diz «%s» e %s' % (d['antiga'], [x['nota'] for x in d['dias']]))
+    c.cmd('Page.addScriptToEvaluateOnNewDocument', source='(function(D){ var F = function(){ return arguments.length ? new (D.bind.apply(D, [null].concat([].slice.call(arguments))))() : new D(D.now() + 864e5); };'
+          ' F.prototype = D.prototype; F.parse = D.parse; F.UTC = D.UTC; F.now = function(){ return D.now() + 864e5; }; window.Date = F; })(window.Date);')
+    ir(c, '/')
+    d = cartao(c, FURADOURO)
+    hoje = datetime.strptime(HOJE, '%Y-%m-%d')
+    ver(re.match(r'Sem rede\. Previsão de %d/%d, 10h\d\d\.$' % (hoje.day, hoje.month), d['antiga'] or '') and [x['nota'] for x in d['dias']][:5] == [nota(f, FURADOURO, k) for k in range(1, 6)],
+        'no dia seguinte: «%s», e «Hoje» já é o dia certo' % d['antiga'], 'a reserva de ontem diz «%s», com %s; as notas de hoje em diante são %s' % (d['antiga'], [x['nota'] for x in d['dias']], [nota(f, FURADOURO, k) for k in range(1, 6)]))
+    # A rede volta com a página aberta, e o tempo entretanto mudou: o aviso sai e os
+    # números passam aos de agora, sem se carregar em nada.
+    mudou = {FURADOURO: {'*': MAU}}
+    novas = [x['n'] for x in contas(FURADOURO, mudou)][1:]
+    c.js("__rede.falhar = false; __forcar = %s; dispatchEvent(new Event('online'))" % json.dumps(mudou))
+    esperar(c, "document.getElementById('v-antiga').hidden", 10)
+    parado(c)
+    d = ler(c)
+    ver(not d['antiga'] and [x['nota'] for x in d['dias']][:5] == novas and d['nota'] == novas[0], 'e quando a rede volta, o cartão passa sozinho à previsão de agora (%s)' % novas[0],
+        'a rede voltou, e o cartão diz «%s», com %s; a previsão de agora é %s' % (d['antiga'], [x['nota'] for x in d['dias']], novas))
+    fechar(c)
+
+
+# =========================================================================
+# NADA ROLA PARA O LADO, do telemóvel mais estreito ao ecrã grande, e nada fica de
+# fora. E, no telemóvel, o que se carrega tem o tamanho de um dedo.
+_PARA_O_LADO = r"""(function(larg){
+  var l = document.getElementById('lado'), fora = [];
+  document.querySelectorAll('.app *, .capsula *').forEach(function(e){
+    var b = e.getBoundingClientRect(); if(b.width < 3 || b.height < 3 || (b.left >= -1 && b.right <= larg + 1)) return;
+    for(var p = e.parentElement; p && p !== document.body; p = p.parentElement) if(getComputedStyle(p).overflowX !== 'visible') return;
+    fora.push('<' + e.tagName.toLowerCase() + '> «' + e.textContent.trim().slice(0, 30) + '»'); });
+  var r = [];
+  if(document.documentElement.scrollWidth > larg) r.push('a página mede ' + document.documentElement.scrollWidth);
+  if(l.scrollWidth > l.clientWidth) r.push('o painel mede ' + l.scrollWidth + ' em ' + l.clientWidth);
+  if(fora.length) r.push('fora do ecrã: ' + fora.slice(0, 3).join(', '));
+  return r.join('; '); })(%d)"""
+
+# O que está em cima do mapa cabe nele, e nada se tapa.
+_SOBRE_O_MAPA = r"""(function(){
+  var m = document.getElementById('mapa').getBoundingClientRect(), r = [], v = [].filter.call(document.querySelectorAll('.procura__caixa, .dias, #mapa-voltar, #mapa-tipo, .ilha, .grande__zoom, .grande__fonte, .capsula'), function(e){ return e.getClientRects().length && (innerWidth < 1000 || e.closest('#mapa')); })
+    .map(function(e){ var b = e.getBoundingClientRect(); return {n: e.id || e.dataset.ilha || e.className, e: b.left, d: b.right, c: b.top, f: b.bottom}; });
+  v.forEach(function(a, i){ if(a.e < m.left - 1 || a.d > m.right + 1 || a.c < m.top - 1 || a.f > m.bottom + 1) r.push(a.n + ' sai do mapa');
+    v.slice(i + 1).forEach(function(b){ if(a.d > b.e + 1 && b.d > a.e + 1 && a.f > b.c + 1 && b.f > a.c + 1) r.push(a.n + ' por cima de ' + b.n); }); });
+  return [v.length, r.join('; ')]; })()"""
+
+# Mede-se onde o toque pega, ponto a ponto, e não a caixa do CSS. Ficam de fora as
+# ligações do rodapé e as que vão no meio de uma frase.
+_DEDO = r"""(function(){
+  var maus = [], vistos = 0, janela = document.querySelector('dialog[open]');
+  [].forEach.call((janela || document).querySelectorAll('button, summary, input, [role=option]:not(.sugestao--titulo), a[href]'), function(e){
+    if(!e.getClientRects().length || (e.tagName === 'A' && (e.closest('.rodape, .texto') || e.matches('.salta, .grande__fonte') || getComputedStyle(e).display === 'inline'))) return;
+    e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    var b = e.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+    var meu = function(x, y){ var t = document.elementFromPoint(x, y); return !!t && (t === e || e.contains(t)); };
+    var anda = function(h, v){ for(var n = 0; n < 60 && meu(x + h * (n + 1), y + v * (n + 1)); n++); return n; };
+    if(!meu(x, y)) return;
+    vistos++;
+    var l = anda(-1, 0) + anda(1, 0) + 1, a = anda(0, -1) + anda(0, 1) + 1;
+    if(l < 44 || a < 44) maus.push('«' + (e.getAttribute('aria-label') || e.textContent.trim() || e.placeholder).replace(/\s+/g, ' ').slice(0, 40) + '» ' + l + '×' + a);
+  });
+  scrollTo(0, 0); return [vistos, maus]; })()"""
+
+
+@seccao('6m', 'nada rola para o lado, e os comandos têm tamanho de dedo')
+def _():
+    notas()
+    # As praias de nome mais comprido, que são as que mais apertam.
+    longas = sorted(PRAIAS, key=lambda p: -len(p['n'] + (p['c'] or '')))[:6]
+    guardadas = json.dumps(json.dumps([{'id': p['id'], 'n': p['n'], 't': 1} for p in longas]))
+    largos, dedos, mapas, c = [], {}, [], None
+
+    def medir(onde, tamanhos, dedo=()):
+        for larg, alt in tamanhos:
+            tamanho(c, larg, alt)
+            c.js('new Promise(function(r){ requestAnimationFrame(function(){ requestAnimationFrame(r); }); }).then(function(){ return 1; })')
+            m = c.js(_PARA_O_LADO % larg)
+            largos.append((larg, onde, m))
+            if larg in dedo:
+                vistos, maus = c.js(_DEDO)
+                dedos.setdefault('todos', []).append(vistos)
+                for x in maus:
+                    dedos.setdefault('maus', {}).setdefault(x, '%s, %d px' % (onde, larg))
+            if onde == 'o Mapa' or larg >= 1000:
+                mapas.append((larg, c.js(_SOBRE_O_MAPA)))
+
+    TEL = ((320, 568), (375, 667), (390, 844), (768, 1024), (844, 390))
+    PC = ((1000, 700), (1280, 800), (1920, 1080))
+
+    def percurso():
+        nonlocal c
+        for telas, dedo in ((TEL, (320, 390)), (PC, ())):
+            c = novo(*telas[0], webgl=True)
+            esperar(c, "document.querySelectorAll('#retrato .pas, .melhor').length > 3", 8)
+            medir('a primeira visita', telas, dedo)
+            tamanho(c, *telas[0])
+            mapa_pronto(c) if not c.movel else None
+            escrever(c, 'praia de sao')
+            medir('a lista da procura', telas, dedo)
+            tecla(c, 'Escape')
+            # Uma praia de nome comprido, com os números abertos e seis guardadas.
+            c.js("localStorage.setItem('pm:favoritos', %s); localStorage.setItem('pm:praia', JSON.stringify({id: '%s', n: ''}))" % (guardadas, longas[0]['id']))
+            tamanho(c, *telas[0])
+            ir(c, '/%s/' % ID_SLUG[longas[0]['id']])
+            cartao(c, longas[0]['id'])
+            clicar(c, '#cab-manha')
+            esperar(c, "document.getElementById('onde').hidden || document.querySelectorAll('.fav').length === 6", 5)
+            medir('o cartão', telas, dedo)
+            if telas is TEL:
+                tamanho(c, *telas[0])
+                clicar(c, '.capsula__um[data-vista=mapa]')
+                mapa_pronto(c)
+                mapa_parado(c)
+                medir('o Mapa', telas, dedo)
+                c.js("history.back()")
+                tamanho(c, 390, 844)
+                # Os menus da conta, o Perfil e a pergunta de apagar.
+                for com, abre in ((None, ('#conta-entrar summary',)), (sessao(), ('#conta-menu summary', '#conta-perfil', '#conta-apagar'))):
+                    c.js('localStorage.clear();' + (com or ''))
+                    ir(c, '/')
+                    for q in abre:
+                        clicar(c, q)
+                        parado(c)
+                        medir('a conta', ((390, 844),), (390,))
+            fechar(c)
+
+    # O que já se mediu diz-se, mesmo que uma página larga demais tenha estragado o resto.
+    acabou = False
+    try:
+        percurso()
+        acabou = True
+    finally:
+        maus = ['%d px, %s: %s' % x for x in largos if x[2]]
+        if maus or acabou:
+            ver(not maus and len(largos) >= 30, 'nada rola para o lado nem fica de fora, de 320 a 1920 px (%d ecrãs)' % len(largos), 'rola para o lado ou fica de fora: %s' % maus[:6])
+        maus = sorted({'%d px: %s' % (l, m[1]) for l, m in mapas if m[1]})
+        if maus or acabou:
+            ver(not maus and len(mapas) >= 8 and min(m[0] for _, m in mapas) >= 3, 'o que está em cima do mapa cabe lá, e nada se tapa', 'em cima do mapa: %s' % maus[:6])
+        maus = ['%s (%s)' % x for x in dedos.get('maus', {}).items()]
+        if maus or acabou:
+            ver(not maus and sum(dedos['todos']) > 60, 'os comandos do telemóvel têm todos 44 px ou mais (%d medidos)' % sum(dedos['todos']), 'comandos do telemóvel com menos de 44 px onde o dedo pega (largura×altura): %s' % ' | '.join(maus))
+
+
+# O CONTRASTE, de tudo o que se lê, no claro e no escuro: a página até ao fundo, as
+# três cores, os avisos, a procura, a conta, o Mapa e o desenho que o substitui.
+@seccao('6i', 'contraste, nos dois temas e nas duas vistas')
+def _():
+    notas()
+    tempo = {0: {'manha': BOM, 'tarde': MEIO}, 1: dict(MAU, codigo=95, ondas=3.2), '*': MEIO}
+
+    def aqui(onde, dentro=''):
+        # O que está à sombra de uma janela aberta não é para ler: mede-se só a janela.
+        parado(c)
+        maus = contraste(c, dentro)
+        ver(not maus and c.medidos >= 4, 'contraste, %s: %d textos medidos, todos se leem' % (onde, c.medidos), 'contraste, %s: %s' % (onde, maus or 'só %d textos medidos' % c.medidos))
+
+    for larg, alt in ((390, 844), (1280, 900)):
+        for tema in ('light', 'dark'):
+            rot = '%d px, %s' % (larg, tema)
+            c = novo(larg, alt, tema, webgl=True, hora=14, antes=forcar(tempo))
+            esperar(c, "document.querySelectorAll('#retrato .pas, .melhor').length > 3", 8)
+            if not c.movel:
+                mapa_pronto(c)
+            contraste_todo(c, rot + ', a primeira visita')
+            # O que o motor do mapa pinta não é texto que se possa medir na página:
+            # medem-se as cores com que o pinta, e têm de ser as das pastilhas do resto.
+            t = c.js("(function(t, s){ return [t, ['verde', 'amarelo', 'vermelho', 'tinta'].map(function(x){ return s.getPropertyValue('--pas-' + x).trim(); })]; })(EstiloMapa.TEMAS.%s, getComputedStyle(document.documentElement))" % ('claro' if tema == 'light' else 'escuro'))
+            rgb = {k: tuple(int(v[i:i + 2], 16) for i in (1, 3, 5)) for k, v in t[0].items()}
+            pares = {'%s sobre %s' % x: razao(rgb[x[0]], rgb[x[1]]) for x in (('numero', 'verde'), ('numero', 'amarelo'), ('numero', 'vermelho'), ('nome', 'terra'), ('nome', 'mata'), ('nome', 'cidade'))}
+            ver(min(pares.values()) >= 4.5 and [t[0][x] for x in ('verde', 'amarelo', 'vermelho', 'numero')] == t[1], 'contraste, %s, o que se lê dentro do mapa: de %.1f para cima' % (rot, min(pares.values())),
+                'contraste, %s, no mapa: %s; cores do mapa %s, das pastilhas %s' % (rot, {k: round(v, 2) for k, v in pares.items() if v < 4.5}, [t[0][x] for x in ('verde', 'amarelo', 'vermelho', 'numero')], t[1]))
+            clicar(c, '#conta-entrar summary')
+            aqui(rot + ', «Entrar»', '#conta')
+            tecla(c, 'Escape')
+            escrever(c, 'lagos')
+            tecla(c, 'ArrowDown')
+            aqui(rot + ', a lista da procura', '.procura')
+            escolher(c, FURADOURO)
+            clicar(c, '#v-estrela')
+            clicar(c, '#cab-tarde')
+            if not c.movel:
+                mapa_parado(c)
+            contraste_todo(c, rot + ', o cartão assim-assim, com a manhã passada')
+            clicar(c, '#dia-1')
+            clicar(c, '#cab-manha')
+            contraste_todo(c, rot + ', o cartão a vermelho, com o aviso de segurança')
+            if c.movel:
+                clicar(c, '.capsula__um[data-vista=mapa]')
+                mapa_pronto(c)
+                mapa_parado(c)
+                aqui(rot + ', o Mapa com a praia escolhida')
+            c.js("document.querySelector('.salta').focus()")
+            parado(c)
+            aqui(rot + ', «Saltar para o conteúdo»')
+            fechar(c)
+            # A conta aberta, o desenho em vez do mapa, e a mensagem de falta de rede.
+            c = novo(larg, alt, tema, pagina='/mapa/', antes=sessao() + '__rede.falhar = /mal/.test(name);')
+            esperar(c, "document.querySelectorAll('.retrato--mapa .pas').length > 3", 8)
+            aqui(rot + ', o desenho em vez do mapa')
+            c.js("name = 'mal'; localStorage.removeItem('pm:notas')")
+            notas(None)
+            ir(c, '/')
+            esperar(c, "!!document.querySelector('.procura__outra')", 15)
+            clicar(c, '#conta-menu summary')
+            aqui(rot + ', a conta aberta, e «Tentar outra vez»')
+            clicar(c, '#conta-perfil')
+            aqui(rot + ', o Perfil')
+            clicar(c, '#conta-apagar')
+            aqui(rot + ', a pergunta de apagar a conta')
+            notas()
+            fechar(c)
+
+
+# =========================================================================
+# NA AREIA, SEM REDE. No _site/, que é o que vai para o ar, com o service worker a
+# correr: o site abre com o servidor morto, e o que ele guarda é o esqueleto e
+# nunca uma previsão.
+_CACHES = """(async function(){ var r = await navigator.serviceWorker.getRegistration(), ns = await caches.keys(), u = [];
+  for(const n of ns) for(const q of await (await caches.open(n)).keys()) u.push(q.url);
+  return {activo: !!(r && r.active), caches: ns, urls: u}; })()"""
+
+
+@seccao('6f', 'abre sem rede, e não guarda previsão')
+def _():
+    f = notas()
+    s = servir(SITE)
+    porta = s.server_address[1]
+    vivo = [s]
+
+    def rede(ha):
+        """Com o servidor fechado: o corte que o Chrome finge não chega ao service worker."""
+        if ha and not vivo:
+            vivo.append(servir(SITE, porta))
+        elif not ha and vivo:
+            v = vivo.pop()
+            v.shutdown()
+            v.server_close()
+        c.cmd('Network.setCacheDisabled', cacheDisabled=not ha)
+        c.cmd('Network.emulateNetworkConditions', offline=not ha, latency=0, downloadThroughput=-1 if ha else 0, uploadThroughput=-1 if ha else 0)
+
+    slug, url = ID_SLUG[FURADOURO], 'https://praiometro.pt/%s/' % ID_SLUG[FURADOURO]
+    try:
+        c = novo(375, 812, base='http://127.0.0.1:%d' % porta)
+        esperar(c, "navigator.serviceWorker.ready.then(function(r){ return !!r.active; })", 15)
+        ir(c, '/')          # à segunda já é ele quem responde
+        # De um lado, a página gerada: o <head> dela, e a praia aberta.
+        ir(c, '/%s/' % slug)
+        d = cartao(c, FURADOURO)
+        g = c.js("""(function(){ var v = function(s, a){ var e = document.querySelectorAll(s); return e.length === 1 ? e[0].getAttribute(a) : e.length + ' vezes'; };
+          return [v('link[rel=canonical]', 'href'), v('meta[property="og:url"]', 'content'), v('meta[name=robots]', 'content')]; })()""")
+        ver(g == [url, url, 'noindex, follow'] and d['praia'] == 'Praia do Furadouro' and d['nota'] == nota(f, FURADOURO), '/%s/ traz o canonical e o cartão de partilha dela, e abre a praia' % slug, '/%s/: %s, com %s aberta' % (slug, g, d['praia']))
+        clicar(c, '#v-estrela')
+        escolher(c, NAZARE)
+        clicar(c, '#v-estrela')
+        # Uma previsão pedida por um caminho que o ensaio não apanha, e o mapa.
+        c.js("Promise.all([fetch('%s/robots.txt?hourly=apparent_temperature', {mode: 'no-cors'}), fetch('/mosaicos/6/30/23.pbf'), fetch('/notas.json')]).then(function(){ return 1; })" % BASE)
+        clicar(c, '.capsula__um[data-vista=mapa]')
+        clicar(c, '.capsula__um[data-vista=inicio]')
+        x = c.js(_CACHES)
+        esqueleto = [u.replace("' + VERSAO", '') for u in re.findall(r"^  '(/[^']*(?:' \+ VERSAO)?)'?,", ler_ficheiro(SITE, 'sw.js'), re.M)]
+        versao = re.search(r"VERSAO = '(\w+)'", ler_ficheiro(SITE, 'sw.js')).group(1)
+        certos = sorted(c.base + (u + versao if u.endswith('?v=') else u) for u in esqueleto)
+        novos = ['/assets/js/notas.js', '/assets/js/mapa.js', '/assets/mapa/desenho.js', '/assets/mapa/estilo.js']
+        guardados = [_up.urlparse(u).path for u in x['urls']]
+        intrusos = [u for u in x['urls'] if not u.startswith(c.base + '/') or re.search(r'open-meteo|praiometro-conta|/notas|/mosaicos/|hourly', u.replace('/assets/js/notas.js', ''))]
+        ver(x['activo'] and len(x['caches']) == 1 and x['caches'][0] == 'praiometro-' + versao and not intrusos, 'o service worker está ativo, com uma cache só, e sem previsão, notas, mosaicos nem conta',
+            'o service worker: ativo %s, caches %s, e guardou o que não devia: %s' % (x['activo'], x['caches'], intrusos[:4]))
+        falta = [u for u in certos if u not in x['urls']]
+        ver(len(certos) >= 16 and not falta and all(n in guardados for n in novos), 'e tem os %d ficheiros do esqueleto, com o notas.js, o mapa.js, o desenho.js e o estilo.js' % len(certos), 'no esqueleto faltam %s (e dos novos %s)' % (falta, [n for n in novos if n not in guardados]))
+        # Só fica guardada a previsão da praia que está no ecrã, e não a das outras.
+        de = c.js("Object.keys(localStorage).filter(function(k){ return k.indexOf('pm:g:') === 0; }).map(function(k){ return /latitude=([-\\d.,]+)&longitude=([-\\d.,]+)/.exec(k).slice(1).join(','); })")
+        ver(de and set(de) == {'%s,%s' % (PORID[NAZARE]['la'], PORID[NAZARE]['lo'])} and ler(c)['antiga'] is None, 'no aparelho fica só a previsão da praia aberta; e com rede não se fala em reserva', 'a reserva tem %s, com a Nazaré aberta; o cartão diz «%s»' % (de, ler(c)['antiga']))
+
+        # O SERVIDOR MORRE.
+        c.js('sessionStorage.clear()')
+        rede(False)
+        ir(c, '/')
+        d = cartao(c, NAZARE)
+        fundo = c.js("getComputedStyle(document.body).backgroundColor")
+        ver(d['praia'] == PORID[NAZARE]['n'] and [p['nota'] for p in d['partes']] == [nota(f, NAZARE, 0, q) for q in 'md'] and re.match(r'Sem rede\. Previsão das \d+h\d\d\.$', d['antiga'] or ''), 'com o servidor morto abre na última praia: «%s»' % d['antiga'],
+            'MOSTROU A PREVISÃO SEM DIZER QUE É VELHA, ou não a mostrou: %s, partes %s, aviso «%s»' % (d['praia'], d['partes'], d['antiga']))
+        ver(fundo not in ('rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)') and c.js("document.querySelector('.marca__logo').naturalWidth > 0 && document.fonts.check('700 16px Onest')"), 'e com o estilo, o logótipo e a letra', 'sem rede abriu sem estilo (fundo %s), sem logótipo ou sem a letra' % fundo)
+        ir(c, '/%s/' % slug)
+        esperar(c, "document.getElementById('v-praia').textContent === 'Praia do Furadouro' && !document.getElementById('v-antiga').hidden", 8)
+        d = ler(c)
+        ver(d['caminho'] == '/%s/' % slug and d['praia'] == 'Praia do Furadouro' and d['nota'] == nota(f, FURADOURO) and re.search(r'\d+h\d\d', d['antiga'] or ''), '/%s/ também abre, com a nota que o aparelho guardou: «%s»' % (slug, d['antiga']),
+            'sem rede, /%s/ deu %s com a nota %s, a dizer «%s» «%s»' % (slug, d['praia'], d['nota'], d['antiga'], d['estado']))
+        ir(c, '/mapa/')
+        ok = esperar(c, "document.body.dataset.vista === 'mapa' && document.querySelectorAll('#mapa-tela .retrato--mapa .pas').length > 5", 10)
+        ver(ok, 'e /mapa/ abre com Portugal desenhado e as notas guardadas', 'sem rede, /mapa/ ficou na vista %s, com %s notas' % (ler(c)['vista'], c.js("document.querySelectorAll('#mapa-tela .pas').length")))
+        # E DIZ QUE SÃO GUARDADAS. É a regra do site: uma previsão velha nunca se
+        # mostra sem se dizer que o é, e isto vale também sem praia aberta.
+        c.js("localStorage.removeItem('pm:praia'); localStorage.removeItem('pm:favoritos')")
+        for onde, conta in (('/mapa/', '#mapa-tela .pas'), ('/', '#retrato .pas')):
+            ir(c, onde)
+            n = esperar(c, "document.querySelectorAll('%s').length" % conta, 8)
+            ver(n and esperar(c, r"/[Ss]em rede|\d+h\d\d/.test(document.body.innerText)", 3), 'sem praia aberta, em %s, as %s notas dizem que são guardadas' % (onde, n), 'sem rede e sem praia aberta, %s mostra %s notas da última visita sem dizer em lado nenhum que são de antes' % (onde, n))
+
+        # A rede volta, com outras notas: as guardadas dão-lhes o lugar sem se carregar em
+        # nada, e ficam as mesmas que se veem ao abrir a página de novo.
+        vistas = "[].map.call(document.querySelectorAll('#retrato .pas text'), function(e){ return +e.textContent; })"
+        velhas = c.js(vistas)
+        notas('outras')
+        rede(True)
+        esperar(c, 'JSON.stringify(%s) !== %s' % (vistas, json.dumps(json.dumps(velhas, separators=(',', ':')))), 10)
+        novas = c.js(vistas)
+        ir(c, '/')
+        esperar(c, "document.querySelectorAll('#retrato .pas').length > 5", 8)
+        ver(len(novas) > 5 and novas != velhas and novas == c.js(vistas), 'e quando a rede volta, as guardadas dão o lugar às de agora', 'a rede voltou, e as notas guardadas %s ficaram %s; as de agora são %s' % (velhas, novas, c.js(vistas)))
+        notas()
+
+        # A ENTRADA NÃO SE ENVENENA: visitar uma página de região e um endereço que
+        # não existe não pode mudar o que `/` abre sem rede.
+        ir(c, '/praias/norte/', "!window.__velha && document.readyState === 'complete'")
+        regiao = c.js('document.title')
+        ir(c, '/nao-existe-de-todo', "!window.__velha && document.readyState === 'complete'")
+        time.sleep(.3)
+        rede(False)
+        ir(c, '/')
+        t = c.js("[document.title, !!document.getElementById('procura')]")
+        ver(t == ['Vale a pena ir à praia hoje? — Praiómetro', True], '`/` continua a ser a entrada depois de visitar «%s» e um endereço que não existe' % regiao, 'sem rede, `/` abriu «%s», depois de se visitar «%s»' % (t[0], regiao))
+    finally:
+        for v in vivo:
+            v.shutdown()
+            v.server_close()
+
+
+# SEM JAVASCRIPT não há previsão, mas há o aviso das bandeiras e o caminho para a
+# conta que o site faz.
+@seccao('7', 'sem JavaScript')
+def _():
+    c = novo(375, 812, pagina=None)
+    c.cmd('Emulation.setScriptExecutionDisabled', value=True)
+    simples = "document.readyState === 'complete'"
+    ir(c, '/', simples)
+    d = c.js("""(function(){ var a = document.querySelector('.rodape a[href="/metodologia/"]'), b = a && a.getBoundingClientRect();
+      return {js: !!window.__lista || !!window.Modelo, bandeira: /manda a bandeira/.test(document.body.textContent), caminho: !!b && b.width > 20 && b.height > 10, marca: document.querySelector('h1').innerText.replace(/\\s+/g, ' ')}; })()""")
+    ver(not d['js'] and d['bandeira'] and d['caminho'], 'a entrada tem o aviso das bandeiras e o caminho para a metodologia', 'sem JavaScript a entrada ficou assim: %s' % d)
+    ir(c, '/metodologia/', simples)
+    pesos = {x['nome']: x['peso'] for x in json.loads(node("process.stdout.write(JSON.stringify(Object.keys(globalThis.Modelo.PESOS).map(function(k){ return {nome: k, peso: globalThis.Modelo.PESOS[k]}; })))"))}
+    texto = c.js("document.querySelector('main').innerText")
+    # Os cortes que a página explica são os do modelo, com as palavras do cartão.
+    cores = json.loads(node("process.stdout.write(JSON.stringify(Array.from({length: 101}, function(_, n){ return globalThis.Notas.corDe(n); })))"))
+    a, v = cores.index('amarelo'), cores.index('verde')
+    linhas = c.js("[].map.call(document.querySelectorAll('#cortes + .rolo tbody tr'), function(l){ return [].map.call(l.children, function(x){ return x.textContent.trim(); }); })")
+    ver(len(pesos) == 5 and all(re.search(r'\b%d\b' % p, texto) for p in pesos.values()) and 'Vento' in texto, 'e a metodologia mostra os cinco pesos (%s)' % ', '.join(str(p) for p in pesos.values()), 'sem JavaScript a metodologia não mostra os pesos %s' % pesos)
+    ver(linhas == [['≥ %d' % v, 'Dia de praia'], ['%d a %d' % (a, v - 1), 'Assim-assim'], ['< %d' % a, 'Hoje não']], 'e os três veredictos com os cortes do modelo (%d e %d)' % (v, a), 'a metodologia diz %s, e os cortes do modelo são %d e %d' % (linhas, v, a))
+
+
+# =========================================================================
+# OS FICHEIROS: o que se desfaz numa arrumação sem partir nada à vista, e que só
+# se descobria meses depois, no Search Console.
+def pagina(*partes):
+    """O HTML sem os comentários, que explicam o que ficou para trás e o citam."""
+    return re.sub(r'<!--.*?-->', '', ler_ficheiro(*partes), flags=re.S)
+
+
+def paginas():
+    """As páginas do site no repositório: {caminho: HTML}. As outras pastas não são site."""
+    r = {}
+    for pasta, subs, ficheiros in os.walk(RAIZ):
+        subs[:] = sorted(s for s in subs if s not in ('_site', '_source', '_build', 'node_modules', 'movel', 'notas', 'conta') and not s.startswith('.'))
+        for f in sorted(ficheiros):
+            if f.endswith('.html'):
+                r[os.path.relpath(os.path.join(pasta, f), RAIZ)] = pagina(pasta, f)
+    return r
+
+
+def meta(h, padrao):
+    """O valor único de uma etiqueta do <head>: None se faltar, ou se vier repetida."""
+    m = re.findall(padrao, h[:h.index('</head>')])
+    return m[0] if len(m) == 1 else None
+
+
+_CANONICO, _ROBOTS = r'<link rel="canonical" href="([^"]+)"', r'<meta name="robots" content="([^"]*)"'
+_OGURL, _OGTITULO = r'<meta property="og:url" content="([^"]+)"', r'<meta property="og:title" content="([^"]+)"'
+
+
+@seccao('8', 'o que o Google e as partilhas leem')
+def _():
+    P, dominio = paginas(), 'https://praiometro.pt'
+    falta = [n for n in ('robots.txt', 'sitemap.xml', '404.html', '_config.yml') if not os.path.exists(os.path.join(RAIZ, n))]
+    ver(not falta, 'robots.txt, sitemap.xml, 404.html e _config.yml existem', 'faltam %s' % falta)
+
+    # O canonical de cada página é ela própria. A 404 não tem: não é uma página.
+    maus = []
+    for n, h in P.items():
+        certo = dominio + '/' + (n[:-len('index.html')] if n.endswith('index.html') else n)
+        if n != '404.html' and meta(h, _CANONICO) != certo:
+            maus.append('%s: canonical %s' % (n, meta(h, _CANONICO)))
+        # Os robôs do WhatsApp e do LinkedIn não seguem o 301 do domínio antigo.
+        if 'renatovalente5.github.io' in h or [x for x in re.findall(r'property="og:image" content="([^"]+)"', h) if not x.startswith(dominio + '/')]:
+            maus.append('%s: aponta para o domínio antigo' % n)
+        # Uma página servida em /<slug>/ não pode ter caminhos relativos.
+        if re.search(r'(?:href|src)="(?!https?:|/|#|mailto:|data:)([^"]+)"', h):
+            maus.append('%s: caminhos relativos' % n)
+        if ('property="og:image"' in h) != ('name="twitter:card"' in h):
+            maus.append('%s: og:image sem twitter:card, ou ao contrário: o cartão de partilha sai pequeno' % n)
+        # Um <h1>, o primeiro de todos, e nenhum nível saltado.
+        niveis = [int(x) for x in re.findall(r'<h([1-6])[\s>]', h)]
+        if niveis and (niveis[0] != 1 or niveis.count(1) != 1 or any(b > a + 1 for a, b in zip(niveis, niveis[1:]))):
+            maus.append('%s: os cabeçalhos são %s' % (n, niveis[:8]))
+        if n != 'privacidade.html' and 'href="/privacidade.html"' not in h:
+            maus.append('%s: não liga para a privacidade' % n)
+    ver(not maus and len(P) >= 12, '%d páginas, cada uma com o seu canonical, o cartão de partilha, os cabeçalhos por ordem e o caminho para a privacidade' % len(P), '%d defeitos nas páginas: %s' % (len(maus), maus[:5]))
+
+    # O preload e o fetch do praias.json iguais letra a letra, ou o ficheiro vem duas vezes.
+    pre = re.search(r'<link rel="preload" href="([^"]+)" as="fetch"([^>]*)>', P['index.html'])
+    fet = re.search(r"fetch\('([^']+praias\.json)'\)", ler_ficheiro(RAIZ, 'assets/js/app.js'))
+    ver(pre and fet and pre.group(1) == fet.group(1) and 'crossorigin' in pre.group(2), 'o praias.json vem uma vez só (%s)' % (fet and fet.group(1)), 'o preload (%s) e o fetch (%s) do praias.json não batem certo' % (pre and pre.groups(), fet and fet.group(1)))
+
+    # O sitemap: só páginas que existem e que se querem no Google. Um `noindex` lá
+    # dentro, ou fora dele sem o ser, são sinais ao contrário.
+    locs = re.findall(r'<loc>([^<]+)</loc>', ler_ficheiro(RAIZ, 'sitemap.xml'))
+    no = {n: dominio + '/' + (n[:-len('index.html')] if n.endswith('index.html') else n) for n in P if n != '404.html'}
+    diretivas = {n: [d.strip().lower() for d in (meta(P[n], _ROBOTS) or '').split(',')] for n in no}
+    maus = ['%s não existe' % l for l in locs if l not in no.values()] + ['%s: noindex=%s, no sitemap=%s' % (n, 'noindex' in diretivas[n], u in locs) for n, u in no.items() if ('noindex' in diretivas[n]) == (u in locs)]
+    ver(not maus and len(locs) >= 10 and dominio + '/sitemap.xml' in ler_ficheiro(RAIZ, 'robots.txt'), 'o sitemap tem %d endereços, todos existem, e nenhum é noindex' % len(locs), 'o sitemap: %s' % maus[:5])
+    ver(diretivas['privacidade.html'] == ['noindex', 'follow'], 'a privacidade fica fora do Google, e deixa passar as ligações', 'a privacidade tem robots %s' % diretivas['privacidade.html'])
+
+    # O _site/: uma página por praia, e a do mapa. Só muda o <head>, e nascem fora
+    # do Google. Um canonical da entrada em 1300 páginas dizia-lhe que são todas a mesma.
+    entrada = ler_ficheiro(SITE, 'index.html')
+    corpo, maus = entrada[entrada.index('</head>'):], []
+    for slug, i in SLUG_ID.items():
+        try:
+            h = ler_ficheiro(SITE, slug, 'index.html')
+        except OSError:
+            maus.append('%s: não foi gerada' % slug)
+            continue
+        u, t = '%s/%s/' % (dominio, slug), meta(h, r'<title>([^<]+)</title>') or ''
+        if [meta(h, x) for x in (_CANONICO, _OGURL, _ROBOTS, _OGTITULO)] != [u, u, 'noindex, follow', t] or h[h.index('</head>'):] != corpo or u in locs \
+                or not re.match(re.escape(PORID[i]['n']) + r'(, .+)? — Praiómetro$', _html.unescape(t)):
+            maus.append(slug)
+    ver(not maus and len(SLUG_ID) == len(PRAIAS), 'as %d páginas de praia: título, canonical e partilha de cada uma, noindex, e fora do sitemap' % len(SLUG_ID), '%d páginas de praia com defeito: %s' % (len(maus), maus[:4]))
+    h = ler_ficheiro(SITE, 'mapa', 'index.html')
+    u = dominio + '/mapa/'
+    d = [meta(h, x) for x in (r'<title>([^<]+)</title>', _CANONICO, _OGURL, _ROBOTS)] + [u in locs, len(re.findall(r'<body class="tem-app" data-vista="mapa">', h)), re.findall(r'<a class="capsula__um" href="([^"]+)"[^>]*aria-current="page"', h)]
+    ver(d == ['Mapa das praias de Portugal — Praiómetro', u, u, 'noindex, follow', False, 1, ['/mapa/']] and meta(h, _OGTITULO) == d[0], 'e /mapa/: o título e o canonical dela, noindex, fora do sitemap, já na vista do Mapa', 'a página /mapa/ traz %s' % d)
+
+    # Os endereços antigos: os do cadeado, cada um com um 301 (com e sem a barra) para
+    # uma página que existe. O _redirects ganha às páginas: uma por trás dele sumia-se.
+    certos = {}
+    for v in CADEADO.values():
+        for a in v.get('antigos', []):
+            for b in ('/%s/' % a, '/%s' % a):
+                certos[b] = ('/%s/' % v['slug'], 301)
+    maus = [o for o, (destino, _) in REENCAMINHAR.items() if os.path.exists(os.path.join(SITE, o.strip('/'), 'index.html')) or not os.path.exists(os.path.join(SITE, destino.strip('/'), 'index.html'))]
+    ver(REENCAMINHAR == certos and not maus, 'os %d endereços antigos vão dar a uma página que existe, e nenhum tapa uma' % (len(certos) // 2), 'os endereços antigos: %d regras para %d esperadas; más: %s' % (len(REENCAMINHAR), len(certos), maus[:4]))
+
+    # O _headers: o tipo dos mosaicos e das letras (sem ele o mapa não os lê) e a cache do motor.
+    regras, onde = {}, None
+    for l in ler_ficheiro(SITE, '_headers').splitlines():
+        if l and not l.startswith((' ', '#')):
+            onde = regras.setdefault(l.strip(), {})
+        elif ':' in l:
+            k, v = l.strip().split(':', 1)
+            onde[k.lower()] = v.strip()
+    motor = [f for f in os.listdir(os.path.join(SITE, 'assets', 'mapa')) if f.startswith('maplibre-gl-')]
+    maus = [x for x in ('/mosaicos/*', '/assets/mapa/letras/*') if regras.get(x, {}).get('content-type') != 'application/x-protobuf'] + [x for x in regras if 'max-age=' not in regras[x].get('cache-control', '')]
+    ver(not maus and 'immutable' in regras.get('/assets/mapa/maplibre-gl-*', {}).get('cache-control', '') and motor,
+        'o _headers dá o tipo aos mosaicos e às letras, e a cache ao motor do mapa (%s)' % ', '.join(sorted(motor)), 'o _headers falha em %s: %s; o motor é %s' % (maus, regras, motor))
+
+    # O QUE A PÁGINA CARREGA ESTÁ NO ESQUELETO do service worker, com a mesma versão no
+    # endereço: um ficheiro novo que lá falte só se nota na areia, sem rede.
+    sw = ler_ficheiro(SITE, 'sw.js')
+    versao = re.search(r"VERSAO = '(\w+)'", sw).group(1)
+    esqueleto = {a + (versao if b else '') for a, b in re.findall(r"^  '(/[^']*)'( \+ VERSAO)?,", sw, re.M)}
+    pede = set(re.findall(r'(?:src|href)="(/assets/[^"]+\.(?:js|css|woff2|svg)(?:\?[^"]*)?)"', entrada))
+    ver(not pede - esqueleto and len([x for x in pede if '.js' in x]) == 8 and all(os.path.exists(os.path.join(SITE, x.split('?')[0].lstrip('/') or 'index.html')) for x in esqueleto),
+        'os %d ficheiros que a página pede estão no esqueleto do service worker (versão %s)' % (len(pede), versao), 'fora do esqueleto ficam %s; e lá estão, sem existir, %s' % (sorted(pede - esqueleto), [x for x in esqueleto if not os.path.exists(os.path.join(SITE, x.split('?')[0].lstrip('/') or 'index.html'))]))
+    # Só vai para o ar o que é site.
+    intrusos = [os.path.relpath(os.path.join(a, f), SITE) for a, _, fs in os.walk(SITE) for f in fs if re.search(r'\.(md|py|yml|yaml|sh|toml)$|^LICENSE$|^\.', f)]
+    ver(not intrusos, 'e no _site/ não vai nada que não seja site', 'o _site/ leva %s' % intrusos[:5])
+
+
+# =========================================================================
+# A OPEN-METEO A SÉRIO. É a única secção que lhe fala, e gasta uma dúzia de
+# pedidos: abre-se uma praia e guarda-se outra, no _site/ e com o service worker.
+# Prova que ela ainda responde como o site espera, que o cartão se faz com a
+# resposta, e que ninguém a guarda. Se ela não responder, não se mediu nada (2).
+@seccao('0', 'a Open-Meteo verdadeira')
+def _():
+    notas()             # as das listas são de ensaio: pedi-las todas era gastar a quota
+    s = servir(SITE)
+    try:
+        # Aponta o código de cada resposta: a página não distingue um 429 de um corte.
+        c = novo(390, 844, real=True, base='http://127.0.0.1:%d' % s.server_address[1], antes="""window.__api = []; (function(f){ window.fetch = function(u, o){ var url = String(u && u.url || u), p = f(u, o);
+          if(/open-meteo/.test(url)) p.then(function(r){ __api.push([url, r.status]); }, function(e){ __api.push([url, 0]); }); return p; }; })(window.fetch.bind(window));""")
+        esperar(c, "navigator.serviceWorker.ready.then(function(r){ return !!r.active; })", 15)
+        escrever(c, PORID[FURADOURO]['n'])
+        clicar(c, '#sugestoes [data-i="%d"]' % PORID[FURADOURO]['i'])
+        for vez in range(4):
+            if vez:
+                time.sleep(10 * vez)
+                if c.js("!!document.querySelector('.procura__outra')"):
+                    clicar(c, '.procura__outra')
+                else:
+                    ir(c, '/')
+            if esperar(c, _CARTAO % (json.dumps(FURADOURO), 'null'), 15):
+                break
+            print('  … sem resposta à %d.ª: %s %s' % (vez + 1, [x[1] for x in c.js('__api')], [x['erro'] for x in c.falhas_de_rede[-3:]]), flush=True)
+        api = c.js('__api')
+        if not c.js(_CARTAO % (json.dumps(FURADOURO), 'null')):
+            if len(api) >= 2 and all(x[1] == 200 for x in api[-2:]):
+                erro('a Open-Meteo respondeu 200 e o site não percebeu a resposta: %s' % ler(c)['estado'])
+            else:
+                semMedida('a Open-Meteo não respondeu em quatro tentativas (%s, %s)' % ([x[1] for x in api], [x['erro'] for x in c.falhas_de_rede[-3:]]))
+            return
+
+        # A FORMA DA RESPOSTA, lida do que o site guardou na sessão.
+        g = c.js("Object.keys(sessionStorage).filter(function(k){ return k.indexOf('pm:c:') === 0; }).map(function(k){ return [k.slice(5), JSON.parse(sessionStorage.getItem(k)).d]; })")
+        tempo = next((d for u, d in g if u.startswith('https://api.open-meteo.com/')), None)
+        mar = next((d for u, d in g if u.startswith('https://marine-api.open-meteo.com/')), None)
+        url = next((u for u, _ in g if u.startswith('https://api.')), '')
+        q = _up.parse_qs(_up.urlparse(url).query)
+        modelos, variaveis = q.get('models', [''])[0].split(','), q.get('hourly', [''])[0].split(',')
+        maus, h = [], (tempo or {}).get('hourly', {})
+        if len(h.get('time', [])) != 144 or h['time'][0][:10] != datetime.now(_LISBOA).strftime('%Y-%m-%d') or (tempo or {}).get('timezone') != 'Europe/Lisbon':
+            maus.append('as horas são %d, a começar em %s, em %s' % (len(h.get('time', [])), h.get('time', ['?'])[0], (tempo or {}).get('timezone')))
+        for v in variaveis:
+            # Um modelo pode falhar um dia; as quatro séries têm de vir, e hoje com números.
+            # O UV é à parte: só o GFS o dá, e as outras três vêm vazias.
+            series = [h.get('%s_%s' % (v, m)) for m in modelos]
+            cheias = [x for x in series if x and len(x) == 144 and all(isinstance(y, (int, float)) for y in x[9:19])]
+            if None in series or len(cheias) < (1 if v == 'uv_index' else 2):
+                maus.append('%s: %d séries, %d com números hoje' % (v, len([x for x in series if x]), len(cheias)))
+        m = (mar or {}).get('hourly', {})
+        for v in _up.parse_qs(_up.urlparse(next((u for u, _ in g if 'marine' in u), '')).query).get('hourly', [''])[0].split(','):
+            if len([x for x in m.get(v) or [] if isinstance(x, (int, float))]) < 48:
+                maus.append('mar, %s: %s' % (v, (m.get(v) or ['não vem'])[:3]))
+        ver(tempo and mar and not maus and len(modelos) == 4 and len(variaveis) >= 7, 'responde como o site espera: %d variáveis × %d modelos × 144 horas, e o mar' % (len(variaveis), len(modelos)), 'a resposta da Open-Meteo mudou: %s' % (maus or [bool(tempo), bool(mar), modelos, variaveis]))
+
+        # E o cartão faz-se com ela.
+        parado(c)
+        d = ler(c)
+        l = numeros(c, 'manha')
+        mare = c.js("document.getElementById('v-mare').hidden ? '' : document.getElementById('v-mare-txt').textContent")
+        agua = next((float(re.sub(r'[^\d,]', '', x['valor']).replace(',', '.')) for x in l if x['nome'] == 'Água do mar'), 0)
+        ver(all(x['nota'] is not None and 0 <= x['nota'] <= 100 for x in d['dias']) and len(d['partes']) == 2 and [x['nome'] for x in l] == ['Sol', 'Calor', 'Vento', 'Água do mar', 'Chuva'] and all(re.search(r'\d', x['valor']) for x in l)
+            and 9 < agua < 26 and len(re.findall(r'(?:preia|baixa)-mar às \d\dh\d\d', mare)) >= 3 and not d['antiga'] and not d['estado'],
+            'o cartão do Furadouro sai dela: %s, água a %s °C, «%s»' % ([x['nota'] for x in d['dias']], agua, mare), 'com a resposta verdadeira o cartão diz %s; números %s; maré «%s»; «%s» «%s»' % ([x['nota'] for x in d['dias']], l, mare, d['antiga'], d['estado']))
+
+        # As guardadas pedem-se todas num pedido só (a resposta passa a ser uma lista), e
+        # cada uma leva a nota que o cartão dela vai dizer.
+        c.js("localStorage.setItem('pm:favoritos', %s)" % json.dumps(json.dumps([{'id': i, 'n': PORID[i]['n'], 't': 1} for i in (FURADOURO, NAZARE, MATOSINHOS)])))
+        ir(c, '/')
+        cartao(c, FURADOURO)
+        # As notas do servidor já lá estão antes, e o pedido são dois (o tempo e o mar): só
+        # depois de os dois chegarem é que o site as dá por suas.
+        juntas = esperar(c, "(function(v){ return v[%s] && v[%s]; })(JSON.parse(sessionStorage.getItem('pm:vivas') || '{}')) && __api.some(function(x){ return /latitude=[^&]*,/.test(decodeURIComponent(x[0])); })" % (json.dumps(NAZARE), json.dumps(MATOSINHOS)), 15)
+        t = {x[0]: x[1] for x in c.js("[].map.call(document.querySelectorAll('.fav'), function(b){ return [b.dataset.id, +b.querySelector('.pas').textContent]; })")}
+        clicar(c, '.fav[data-id="%s"]' % NAZARE)
+        n = cartao(c, NAZARE)['nota']
+        falharam = [x for x in c.js('__api') if x[1] != 200]
+        if falharam:
+            semMedida('a Open-Meteo deixou de responder a meio: %s' % falharam[:2])
+        else:
+            ver(juntas and len(t) == 3 and n is not None and t.get(NAZARE) == n, 'um pedido só traz as praias guardadas %s, com a nota que o cartão diz (%s)' % (sorted(t.values()), n),
+                'nas guardadas as notas são %s, e o cartão da Nazaré diz %s; os pedidos foram %s' % (t, n, [re.sub(r'&(?:hourly|daily|timezone).*', '', _up.unquote(x[0])) for x in c.js('__api')]))
+
+        # NINGUÉM GUARDA A PREVISÃO sem dizer que é guardada, e não se fala com mais ninguém.
+        x = c.js(_CACHES)
+        fora = c.js("performance.getEntriesByType('resource').map(function(r){ return new URL(r.name).hostname; }).filter(function(h, i, a){ return h !== location.hostname && a.indexOf(h) === i; })")
+        ver(x['activo'] and x['urls'] and not [u for u in x['urls'] if 'open-meteo' in u] and set(fora) <= {'api.open-meteo.com', 'marine-api.open-meteo.com'}, 'o service worker deixa-a passar sem a guardar, e não se fala com mais ninguém', 'o service worker guardou %s; a página falou com %s'
+            % ([u for u in x['urls'] if 'open-meteo' in u][:2], fora))
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+
+
+# ------------------------------------------------------------------ correr
 def verificar_producao():
-    """As três que só se podem medir em https://praiometro.pt.
+    """O que só se mede no ar, depois de publicar (corre-se à mão):
+    python3 -c "import sys; sys.path.insert(0, '_source'); import verificar; verificar.verificar_producao()" """
+    import urllib.error, urllib.request
 
-       Correr DEPOIS de publicar: `python3 -c "import sys; sys.path.insert(0,'_source');
-       import verificar; verificar.verificar_producao()"` — ou à mão com curl."""
-    import urllib.request, urllib.error
     def codigo(caminho):
         pedido = urllib.request.Request('https://praiometro.pt' + caminho, method='HEAD')
         try:
             return urllib.request.urlopen(pedido, timeout=15).status
         except urllib.error.HTTPError as e:
             return e.code
-    for caminho in ('/MODELO.md', '/MONETIZACAO.md', '/README.md', '/LICENSE',
-                    '/_source/verificar.py'):
-        c = codigo(caminho)
-        print('  %-24s %s %s' % (caminho, c, '✓' if c == 404 else '✗ TEM DE DAR 404'))
-    for caminho in ('/robots.txt', '/sitemap.xml', '/'):
-        c = codigo(caminho)
-        print('  %-24s %s %s' % (caminho, c, '✓' if c == 200 else '✗ TEM DE DAR 200'))
-    print('  %-24s %s %s' % ('/nao-existe-xpto', codigo('/nao-existe-xpto'),
-                             '✓' if codigo('/nao-existe-xpto') == 404 else '✗'))
+    for caminho, certo in [(x, 404) for x in ('/MODELO.md', '/MONETIZACAO.md', '/README.md', '/LICENSE', '/_source/verificar.py',
+                                              '/_headers', '/nao-existe-xpto')] \
+            + [(x, 200) for x in ('/', '/mapa/', '/praia-do-furadouro/', '/robots.txt', '/sitemap.xml', '/notas.json', '/mosaicos/0/0/0.pbf')]:
+        r = codigo(caminho)
+        print('  %-24s %s %s' % (caminho, r, '✓' if r == certo else '✗ TINHA DE DAR %d' % certo))
 
 
-srv.shutdown()
 _resumido = []
 
 
 def _resumo():
-    """O resumo sai SEMPRE, mesmo quando a corrida pára a meio.
-
-    Vive num `atexit` porque a bateria pode terminar por três caminhos: até ao
-    fim, por `sys.exit(2)` quando a API falha, ou por uma excepção. Nos dois
-    últimos o resumo ficava por escrever, e o que se via no registo era uma
-    pilha de chamadas sem contas nenhumas.
-    """
+    """Sai sempre, por qualquer dos caminhos por onde a corrida acabe."""
     if _resumido:
         return
     _resumido.append(1)
-    print('\n'+'='*54)
+    print('\n' + '=' * 54)
     print('FALHAS: %d' % len(falhas))
-    for f in falhas: print('  - '+f)
+    for f in falhas:
+        print('  - ' + f)
     if naoMedido:
         print('NÃO MEDIDO: %d' % len(naoMedido))
-        for f in naoMedido: print('  · '+f[:200])
-    print('='*54)
+        for f in naoMedido:
+            print('  · ' + f[:300])
+    print('=' * 54, flush=True)
 
 
-import atexit
-atexit.register(_resumo)
-_resumo()
+def por_refazer():
+    """Os ficheiros que mudaram depois de o _site/ ser montado. Há secções a medir
+    um e outras o outro: desencontrados, media-se um site que não existe."""
+    pares = [(os.path.join(RAIZ, os.path.relpath(p, SITE), f), os.path.join(p, f)) for p, _, fs in os.walk(SITE) for f in fs]
+    pares += [(os.path.join(p, f), os.path.join(SITE, 'index.html')) for p, _, fs in os.walk(os.path.join(RAIZ, '_build')) for f in fs if f.endswith('.js')]
+    return sorted(os.path.relpath(f, RAIZ) for f, copia in pares if os.path.exists(f) and os.path.getmtime(f) > os.path.getmtime(copia))
 
-# E O CÓDIGO DE SAÍDA DIZ O MESMO QUE O ECRÃ. Faltava, e não era detalhe: este
-# ficheiro terminava SEMPRE em 0, com falhas ou sem elas. Quem o corre à mão lê
-# a linha de cima e não dá por nada; quem o correr num script — ou numa Action,
-# que é para onde isto há-de ir — vê verde por cima de defeitos. Apanhou-se ao
-# testar por mutação a guarda da entrada envenenada: o defeito era mesmo
-# apanhado, o ✗ aparecia no ecrã, e o arnês declarava a guarda cega porque
-# perguntava ao `$?`. Uma bateria que não sabe dizer que falhou é uma bateria
-# que ninguém pode automatizar.
-# 1 = mediu e encontrou defeitos · 2 = não conseguiu medir · 0 = está tudo bem.
-# O 2 é o que impede um alarme que dispara pela rede de outra pessoa de ensinar
-# quem lê a ignorar o vermelho.
-sys.exit(1 if falhas else (2 if naoMedido else 0))
+
+def correr():
+    """Corre as secções pela ordem do ficheiro e devolve o código de saída."""
+    nomes = [n for n, _, _ in _SECCOES]
+    pedidas = [x for x in re.split(r'[\s,]+', os.environ.get('SECCOES', '')) if x]
+    fora = [x for x in pedidas if x not in nomes]
+    if fora:        # uma gralha não pode passar por «está tudo bem»
+        print('Não há a secção %s. Há estas: %s' % (', '.join(fora), ' '.join(nomes)))
+        return 2
+    velhos = por_refazer()
+    if velhos or not os.path.isdir(SITE):
+        print('O _site/ %s: corre primeiro `node _build/gerar.js`.' % ('é de antes de mudar %s' % ', '.join(velhos[:4]) if velhos else 'não existe'))
+        return 2
+    atexit.register(_resumo)
+    t0 = time.time()
+    for nome, titulo, f in _SECCOES:
+        if pedidas and nome not in pedidas:
+            continue
+        print('\n== %s. %s ==' % (nome, titulo), flush=True)
+        t = time.time()
+        try:
+            f()
+        except Saltar:
+            pass
+        except Exception:
+            # Uma secção que rebenta conta como falha, e não leva as outras.
+            erro('a secção %s rebentou: %s' % (nome, traceback.format_exc().strip()[-900:]))
+        finally:
+            for c in list(_abertos):
+                fechar(c)
+            Pedido.notas = Pedido.recusar = None
+            Pedido.presos = {}
+        print('  (%.0f s)' % (time.time() - t), flush=True)
+    print('\nAo todo: %.0f s' % (time.time() - t0))
+    if por_refazer():
+        print('ATENÇÃO, o site mudou a meio da corrida (%s): repete-a.' % ', '.join(por_refazer()[:4]))
+    _resumo()
+    return 1 if falhas else 2 if naoMedido else 0
+
+
+if __name__ == '__main__':
+    sys.exit(correr())

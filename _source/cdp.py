@@ -143,18 +143,24 @@ def descodificar_png(dados):
     cru = zlib.decompress(idat)
     passo = largura * canais
     linhas, i, anterior = [], 0, bytearray(passo)
+    # O filtro 2 («a de cima mais a diferença») é o que o Chrome usa em todas as
+    # linhas com `optimizeForSpeed`. Soma-se a linha inteira de uma vez, como um
+    # número só, sem o transporte de um byte passar para o seguinte: 1,1 s de
+    # Python por fotografia passam a uma centésima.
+    baixos, altos = (int.from_bytes(x * passo, 'little') for x in (b'\x7f', b'\x80'))
     for _ in range(altura):
         filtro = cru[i]; i += 1
         linha = bytearray(cru[i:i + passo]); i += passo
-        if filtro:
+        if filtro == 2:
+            a_, b_ = int.from_bytes(linha, 'little'), int.from_bytes(anterior, 'little')
+            linha = bytearray((((a_ & baixos) + (b_ & baixos)) ^ ((a_ ^ b_) & altos)).to_bytes(passo, 'little'))
+        elif filtro:
             for j in range(passo):
                 a_ = linha[j - canais] if j >= canais else 0
                 b_ = anterior[j]
                 c_ = anterior[j - canais] if j >= canais else 0
                 if filtro == 1:
                     linha[j] = (linha[j] + a_) & 255
-                elif filtro == 2:
-                    linha[j] = (linha[j] + b_) & 255
                 elif filtro == 3:
                     linha[j] = (linha[j] + (a_ + b_) // 2) & 255
                 elif filtro == 4:
@@ -200,7 +206,7 @@ def porta_livre():
 
 
 class Chrome:
-    def __init__(self, porta=None, perfil=None, locale='pt-PT'):
+    def __init__(self, porta=None, perfil=None, locale='pt-PT', webgl=None):
         if porta is None:
             porta = porta_livre()
         _PORTAS_DADAS.add(porta)
@@ -209,8 +215,14 @@ class Chrome:
         # Chromes partilhavam perfil e o segundo apanhava-o a ser apagado.
         self.perfil = perfil or ('/tmp/cdp-%d-%s' % (porta, os.urandom(4).hex()))
         shutil.rmtree(self.perfil, ignore_errors=True)
+        # O WEBGL PEDE-SE, porque sem o pedir há-o ou não conforme a máquina e a
+        # versão do Chrome: True desenha-o por software (é o que o mapa precisa),
+        # False desliga-o, e None fica como sempre foi.
+        grafica = {None: ['--disable-gpu'],
+                   True: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+                   False: ['--disable-gpu', '--disable-3d-apis']}[webgl]
         self.proc = subprocess.Popen(
-            [encontrar_chrome(), '--headless=new', '--disable-gpu', '--no-sandbox',
+            [encontrar_chrome(), '--headless=new', *grafica, '--no-sandbox',
              '--no-first-run', '--mute-audio', '--hide-scrollbars',
              '--disable-dev-shm-usage', '--lang=' + locale,
              # O RESOLVEDOR DE NOMES DO SISTEMA, e não o assíncrono do Chrome.
@@ -223,6 +235,14 @@ class Chrome:
              # E nada de adivinhar ligações que ninguém pediu: o preconnect já
              # tinha prendido o servidor de testes uma vez.
              '--dns-prefetch-disable',
+             # A PÁGINA NÃO É UM SEPARADOR ESCONDIDO: o Chrome dava-a por isso e
+             # punha-a na prioridade mais baixa do sistema (4, contra 47 dos
+             # outros processos dele). Com a máquina ocupada, quase não corria.
+             '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+             '--disable-background-timer-throttling',
+             # E sem o que ele faz por conta própria em cada arranque.
+             '--disable-background-networking', '--disable-component-update',
+             '--disable-sync', '--disable-extensions', '--disable-default-apps',
              '--remote-debugging-port=%d' % porta,
              '--user-data-dir=' + self.perfil, 'about:blank'],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

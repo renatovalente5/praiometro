@@ -3,10 +3,11 @@
 # Vive SEPARADA do Publicar, e não a cada push, por duas razões:
 #
 #  1. Depende de uma API externa. A Open-Meteo dá 10 000 pedidos por dia POR
-#     IP, e uma corrida completa gasta algumas dezenas. Pendurar cada `git
-#     push` numa quota de terceiros é pedir para que um dia o deploy pare sem
-#     ter havido defeito nenhum — e o que se passa nesse dia é uma coisa que
-#     não se controla nem se corrige.
+#     IP. A bateria só lhe faz meia dúzia (a secção 0; o resto corre com um
+#     tempo de ensaio), mas o `testar-praias.js` pede 40 praias a sério.
+#     Pendurar cada `git push` numa quota de terceiros é pedir para que um dia
+#     o deploy pare sem ter havido defeito nenhum — e o que se passa nesse dia
+#     é uma coisa que não se controla nem se corrige.
 #
 #  2. Demora minutos e abre uma dúzia de Chromes. O Publicar tem de ser rápido,
 #     porque é o caminho entre reparar uma coisa e ela estar no ar.
@@ -17,7 +18,7 @@
 # O CÓDIGO DE SAÍDA DIZ TRÊS COISAS, e é isso que torna isto automatizável:
 #   0 — mediu e está tudo bem
 #   1 — mediu e encontrou defeitos
-#   2 — NÃO CONSEGUIU MEDIR (a API não respondeu)
+#   2 — FICOU ALGO POR MEDIR (a API não respondeu, ou não há WebGL)
 # O 2 não pinta o workflow de vermelho: um alarme que dispara por causa da
 # quota de outra pessoa deixa de ser lido ao fim da terceira vez, e a seguir
 # ninguém repara no que é a sério. Fica um aviso no resumo.
@@ -169,9 +170,9 @@ jobs:
       # passa dos 30 do `timeout-minutes` e mata o job — perdendo também os
       # passos que vinham a seguir.
       #
-      # O sinal certo não é o código, é o TEMPO. Uma desistência por falta de
-      # API sai em segundos (medido: 87 a 208 s); uma corrida que mediu demora
-      # 475 a 856 s. Repete-se só abaixo de 300 s.
+      # O sinal certo não é o código, é o TEMPO. Uma corrida que mediu demora
+      # 10 a 19 minutos; uma que nem arrancou (sem Chrome, sem `_site/`) sai em
+      # segundos. Repete-se só abaixo de 300 s.
       - name: A bateria de browser
         id: bateria
         env:
@@ -194,8 +195,8 @@ jobs:
           set -e
           echo "codigo=$codigo" >> "$GITHUB_OUTPUT"
           if [ "$codigo" = "2" ]; then
-            echo "::warning::A Open-Meteo não respondeu — a bateria não mediu nada."
-            echo '⚠️ `verificar.py`: a API não respondeu, nada medido.' >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::A bateria não encontrou defeitos, mas ficou algo por medir — as linhas com «·» do registo dizem o quê."
+            echo '⚠️ `verificar.py`: sem defeitos, mas ficou algo por medir (ver as linhas com «·»).' >> "$GITHUB_STEP_SUMMARY"
           elif [ "$codigo" != "0" ]; then
             echo '❌ `verificar.py` encontrou defeitos — ver o registo acima.' >> "$GITHUB_STEP_SUMMARY"
             exit "$codigo"
@@ -230,31 +231,31 @@ jobs:
             echo '✅ `testar-praias.js`' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # UMA CORRIDA QUE NÃO MEDIU NADA NÃO É UMA CORRIDA VERDE.
+      # UMA CORRIDA A QUE FALTOU MEDIR NÃO É UMA CORRIDA VERDE.
       # =============================================================
       # O código 2 não pinta o workflow de vermelho, e por boas razões (ver o
       # cabeçalho). Mas isso deixa um buraco que me apanhou a mim: na lista de
-      # corridas do GitHub, uma corrida em que os DOIS medidores desistiram por
-      # falta de resposta da API tem exactamente o mesmo visto verde de uma que
-      # mediu tudo. Eu li o visto, disse que a bateria tinha passado no runner,
-      # e não tinha passado nada — tinha desistido em 87 segundos.
+      # corridas do GitHub, uma corrida em que os DOIS medidores ficaram sem
+      # resposta da API tem exactamente o mesmo visto verde de uma que mediu
+      # tudo. O site em si foi medido (corre com um tempo de ensaio); o que
+      # ninguém provou nessa noite foi que a previsão a sério ainda chega, e que
+      # o modelo bate certo com ela.
       #
       # Não se pinta de vermelho (continuaria a ser o alarme da quota de outra
-      # pessoa), mas escreve-se no topo do resumo, em maiúsculas, que esta
-      # corrida não provou coisa nenhuma. E o passo chama-se assim de propósito:
-      # é o que aparece na página da corrida.
-      - name: Esta corrida mediu alguma coisa?
+      # pessoa), mas escreve-se no topo do resumo o que ficou por provar. E o
+      # passo chama-se assim de propósito: é o que aparece na página da corrida.
+      - name: Esta corrida mediu tudo?
         if: always()
         run: |
           b='${{ steps.bateria.outputs.codigo }}'
           m='${{ steps.modelo.outputs.codigo }}'
           if [ "$b" = "2" ] && [ "$m" = "2" ]; then
-            echo "::warning::ESTA CORRIDA NÃO MEDIU NADA — a API não respondeu a nenhum dos dois medidores. O visto verde não quer dizer que o site está bem."
+            echo "::warning::FICOU POR PROVAR que a Open-Meteo responde como o site espera — não respondeu a nenhum dos dois medidores."
             {
-              echo '## ⛔ Esta corrida NÃO MEDIU NADA'
-              echo 'Os dois medidores desistiram por falta de resposta da Open-Meteo.'
-              echo 'O visto verde aqui **não** quer dizer que o site está bem — quer dizer'
-              echo 'que ninguém lhe chegou a tocar. Ver a próxima corrida agendada.'
+              echo '## ⚠️ Ficou por provar que a previsão a sério ainda chega'
+              echo 'A Open-Meteo não respondeu a nenhum dos dois medidores. O site foi'
+              echo 'medido com um tempo de ensaio; a ligação verdadeira e o modelo contra'
+              echo 'praias reais **não**. Ver a próxima corrida agendada.'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 

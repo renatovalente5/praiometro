@@ -1470,6 +1470,18 @@ def _():
         clicar(c, '#v-estrela')
     d = c.js(_FAV)
     ver(d['marcada'] == 'false' and not d['vista'] and d['guardado'] == '[]', 'desmarcar tira-as, e a tira desaparece', 'depois de desmarcar: %s' % d)
+    # Mais larga do que a coluna, a janela não tem onde a tira continuar: as praias quebram de linha dentro dela.
+    sete = json.dumps(json.dumps([{'id': p['id'], 'n': p['n'], 't': 1} for p in PRAIAS[:7]]))
+    c = novo(768, 1024, antes="localStorage.setItem('pm:favoritos', %s);" % sete)
+    fora = {}
+    for larg, alt in ((768, 1024), (960, 860), (1280, 800)):
+        tamanho(c, larg, alt)
+        esperar(c, "document.querySelectorAll('.fav').length === 7", 5)
+        n = c.js("""(function(){ var d = document.querySelector('.procura__caixa').getBoundingClientRect().right;
+          return [].filter.call(document.querySelectorAll('.fav'), function(b){ return b.getBoundingClientRect().right > d + 1; }).length; })()""")
+        if n:
+            fora[larg] = n
+    ver(not fora, 'num ecrã mais largo do que a coluna, sete praias quebram de linha dentro dela', 'saem da coluna (por largura): %s' % fora)
 
 
 # =========================================================================

@@ -2755,6 +2755,20 @@ def _():
         ver(d['nota'] == nota(f, NAZARE) and not d['estado'] and not d['antiga'], '%s: e o botão traz o cartão dela' % rot, '%s: depois de «Tentar outra vez»: %s' % (rot, d))
         fechar(c)
 
+        # Quem insiste sem rede não gasta o limite por minuto da Open-Meteo, porque nada lá chega:
+        # quando a rede volta, as notas vêm sozinhas, sem esperar que o minuto acabe.
+        c = novo(larg, alt, antes='__rede.falhar = true;')
+        for _vez in range(5):
+            esperar(c, "!!document.querySelector('.procura__outra')", 15)
+            clicar(c, '.procura__outra')
+        esperar(c, "!!document.querySelector('.procura__outra')", 15)
+        c.js("__rede.falhar = false; dispatchEvent(new Event('online'))")
+        ok = esperar(c, lista + ' >= 5', 10)
+        esperar(c, "!document.getElementById('procura-estado').textContent", 3)
+        ver(ok and not ler(c)['estado'], '%s: e depois de insistir sem rede, as notas vêm logo que ela volta' % rot,
+            '%s: insistiu-se cinco vezes sem rede, ela voltou, e ficaram %s notas no ecrã com a mensagem «%s»' % (rot, c.js(lista), ler(c)['estado']))
+        fechar(c)
+
     # COM RESERVA. A página volta a abrir sem rede: a previsão é a que ficou, e diz-se
     # de que horas; no dia seguinte diz-se também o dia, e os dias acertam-se.
     c = novo(390, 844)

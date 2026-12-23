@@ -276,9 +276,10 @@
     calado = copia ? semRede(ficheiro.em) : '';
     estado.textContent = calado;
   }
-  /* Chegaram notas: «A ver como está…» já não é verdade. Outra frase que lá esteja fica. */
+  /* Chegaram notas: «A ver como está…» já não é verdade, nem «Não consegui…», se não
+     era a previsão de uma praia aberta. Outra frase que lá esteja fica. */
   function chegaram() {
-    if (estado.textContent === A_VER || estado.textContent === calado) calar();
+    if (estado.textContent === A_VER || estado.textContent === calado || (!praiaActual && estado.querySelector('.procura__outra'))) calar();
   }
 
   /* Pontua cada praia contra o que foi escrito. Começar pelo nome vale mais do
@@ -1863,10 +1864,10 @@
         });
         try { sessionStorage.setItem('pm:vivas', JSON.stringify(vivas)); } catch (e) { }
         return falta.length;
-      }, function () { return 0; })
+      }, function (erro) { return erro instanceof TypeError ? -1 : 0; })   /* -1: foi a rede, e o pedido nem saiu daqui */
       .then(function (quantas) {
         falta.forEach(function (p) { delete notasPedidas[F.id(p)]; });
-        if (quantas && depois) depois();
+        if (quantas > 0 && depois) depois();
         return quantas;
       });
   }
@@ -1912,11 +1913,15 @@
       lote.push(x); longe[k] = -1;
       for (var j = 0; j < sem.length; j++) if (longe[j] >= 0) longe[j] = Math.min(longe[j], Math.pow((x.lo - sem[j].lo) * kx, 2) + Math.pow(x.la - sem[j].la, 2));
     }
-    gastas.push({ t: agora, n: lote.length });
+    var gasto = { t: agora, n: lote.length };
+    gastas.push(gasto);
     aCompletar = true;
     pedirNotas(lote, desenharMapaEListas).then(function (n) {
       aCompletar = false;
-      if (n) { chegaram(); completarNotas(); }
+      /* O que não chegou à Open-Meteo não conta para o limite dela: senão, quem insistia
+         sem rede ficava um minuto sem notas depois de ela voltar. */
+      if (n < 0) gastas = gastas.filter(function (g) { return g !== gasto; });
+      if (n > 0) { chegaram(); completarNotas(); }
       else if (PRAIAS.some(function (p) { return notaEm(p) != null; })) chegaram();
       else if (usarCopia()) { calar(); desenharDias(); desenharMapaEListas(); }
       else if (!praiaActual) falhou();

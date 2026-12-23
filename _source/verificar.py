@@ -3354,6 +3354,34 @@ def _():
             v.server_close()
 
 
+# A APP NA APP STORE: um botão no topo do rodapé, para a app certa e num separador
+# novo. Num Android não serve de nada, e sai antes de se pintar.
+@seccao('6n', 'o botão da App Store')
+def _():
+    app = re.search(r"const APP = '(\d+)'", ler_ficheiro(RAIZ, 'movel/loja/enviar-app-store.mjs')).group(1)
+    agentes = {'iPhone': 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1',
+               'computador': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+               'Android': 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36'}
+    notas()
+    for quem, larg, alt in (('iPhone', 320, 568), ('iPhone', 390, 844), ('computador', 1280, 800), ('Android', 412, 915)):
+        c = novo(larg, alt, pagina=None)
+        c.cmd('Emulation.setUserAgentOverride', userAgent=agentes[quem])
+        ir(c, '/')
+        d = c.js("""(function(){ var a = document.querySelectorAll('.loja'), e = a[0]; if(!e) return {n: 0};
+          e.scrollIntoView({block: 'center', behavior: 'instant'});
+          var b = e.getBoundingClientRect(), i = e.querySelector('img'), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return {n: a.length, texto: e.textContent.trim(), href: e.href, alvo: e.target, rel: e.rel, alto: Math.round(b.height), cabe: b.left >= 0 && b.right <= innerWidth,
+                  toca: !!t && (t === e || e.contains(t)), icone: !!i && i.naturalWidth > 0 && i.alt === '', rodape: !!e.closest('.rodape'), antes: !!(e.compareDocumentPosition(document.querySelector('.rodape__nav')) & 4)}; })()""")
+        rot = '%s, %d px' % (quem, larg)
+        if quem == 'Android':
+            ver(d == {'n': 0}, '%s: não aparece' % rot, '%s: aparece um botão da App Store: %s' % (rot, d))
+        else:
+            ver(d['n'] == 1 and d['texto'] == 'Descarregar na App Store' and d['href'] == 'https://apps.apple.com/app/id' + app and d['alvo'] == '_blank' and 'noopener' in d['rel']
+                and d['rodape'] and d['antes'], '%s: um só, no topo do rodapé, para a app %s num separador novo' % (rot, app), '%s: o botão da App Store: %s' % (rot, d))
+            ver(d['n'] == 1 and 44 <= d['alto'] <= 60 and d['cabe'] and d['toca'] and d['icone'], '%s: numa linha, com o ícone e tamanho de dedo' % rot, '%s: o botão mede mal: %s' % (rot, d))
+        fechar(c)
+
+
 # SEM JAVASCRIPT não há previsão, mas há o aviso das bandeiras e o caminho para a
 # conta que o site faz.
 @seccao('7', 'sem JavaScript')

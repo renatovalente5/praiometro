@@ -238,6 +238,12 @@
   </main>
 
   <footer class="rodape">
+    <!-- A APP. Em texto e com o nosso ícone, e não com o selo preto da Apple: esse só se usa
+         depois de aceitar o contrato dela, e um selo feito à mão não se pode usar. A morada vai
+         sem o país: a Apple abre a loja de quem carrega. Num Android não serve de nada, e sai
+         logo aqui, antes de se pintar. -->
+    <a class="loja" id="loja" href="https://apps.apple.com/app/id6840912674" target="_blank" rel="noopener"><img src="/assets/img/favicon.svg" width="32" height="32" alt="" />Descarregar na App Store</a>
+    <script>if (/Android/i.test(navigator.userAgent)) document.getElementById('loja').remove();</script>
     <nav class="rodape__nav" aria-label="Páginas do site">
       <a href="/praias/">Todas as praias</a>
       <a href="/metodologia/">Como isto decide</a>

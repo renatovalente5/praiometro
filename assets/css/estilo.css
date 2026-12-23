@@ -797,6 +797,13 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 
 /* ============================================================ RODAPÉ ==== */
 .rodape { margin-top: 1.6rem; padding: 1rem var(--gutter) calc(6.2rem + env(safe-area-inset-bottom, 0px)); }
+/* A app na App Store: branco como o «Entrar», com o ícone que se vê no telemóvel. */
+.loja {
+  display: flex; align-items: center; gap: .65rem; width: fit-content; min-height: 48px; margin-bottom: .9rem; padding: .5rem 1.25rem .5rem .55rem;
+  background: var(--carta); color: var(--tinta); border-radius: 999px; font-size: .98rem; font-weight: 700; text-decoration: none;
+}
+.loja img { width: 32px; height: 32px; flex: none; }
+@media (hover: hover) { .loja:hover { background: var(--carta-2); } }
 .rodape__nav { margin-bottom: .6rem; display: flex; gap: .1rem 1.2rem; flex-wrap: wrap; }
 .rodape__nav a {
   font-size: .95rem; font-weight: 600; color: var(--tinta-2);

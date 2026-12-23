@@ -892,6 +892,7 @@
     el('principal').focus({ preventScroll: true });
     if (!ficheiro) irBuscarNotas();
     if (praiaActual) escolher(praiaActual, true);
+    pedirAsTuasDeNovo();
   });
 
   /* As notas do ficheiro, na forma em que o modelo as daria — sem factores, e
@@ -1057,7 +1058,10 @@
         '<span class="dia__nome" aria-hidden="true">' + esc(nomeDiaCurto(iso, i)) + '</span>' +
         (p && !semPrevisao ? pastilha(n, 'dia__nota') : '') + '</button>';
     }
+    /* As notas podem chegar com o foco num dia, e o innerHTML tirava-lho. */
+    var foco = doc.activeElement && doc.activeElement.closest && doc.activeElement.closest('#dias .dia');
     el('dias').innerHTML = s;
+    if (foco) el('dia-' + foco.dataset.i).focus({ preventScroll: true });
     porTopoDoMapa();
     esbocar();
   }
@@ -1874,6 +1878,16 @@
   function notasDosFavoritos() {
     pedirNotas(PRAIAS.length ? F.resolver(PRAIAS) : [], desenharMapaEListas, true);
   }
+  /* No Mapa do telemóvel os dias são os da praia marcada: chegando notas, mudam com ele. */
+  function chegaramAoMapa() {
+    if (painelDosDias() === 'mapa') desenharDias();
+    desenharMapaEListas();
+  }
+  /* A rede voltou, e as que se pedem à parte só se pediram uma vez: as guardadas e a marcada. */
+  function pedirAsTuasDeNovo() {
+    notasDosFavoritos();
+    if (marcada && painelDosDias() === 'mapa') pedirNotas([marcada], chegaramAoMapa, true);
+  }
 
   /* SEM O FICHEIRO (o Worker falhou, ou a cópia já não serve) o mapa pede ao vivo
      uma AMOSTRA do que está à vista: as praias mais afastadas umas das outras, 48
@@ -1916,7 +1930,7 @@
     var gasto = { t: agora, n: lote.length };
     gastas.push(gasto);
     aCompletar = true;
-    pedirNotas(lote, desenharMapaEListas).then(function (n) {
+    pedirNotas(lote, chegaramAoMapa).then(function (n) {
       aCompletar = false;
       /* O que não chegou à Open-Meteo não conta para o limite dela: senão, quem insistia
          sem rede ficava um minuto sem notas depois de ela voltar. */
@@ -2919,6 +2933,7 @@
     if (ficheiroGuardado) refrescarNotas();
     else if (!ficheiro && !aEsperaDoFicheiro) irBuscarNotas();
     if (praiaActual && (previsaoDe != null || semPrevisao) && doc.activeElement !== caixa) escolher(praiaActual, true);
+    pedirAsTuasDeNovo();
     if (mapaAVista() && !mapaGrande) abrirMapa();
   });
 })();

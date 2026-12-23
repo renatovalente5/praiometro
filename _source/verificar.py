@@ -2769,6 +2769,42 @@ def _():
             '%s: insistiu-se cinco vezes sem rede, ela voltou, e ficaram %s notas no ecrã com a mensagem «%s»' % (rot, c.js(lista), ler(c)['estado']))
         fechar(c)
 
+    # As guardadas e a que está marcada no Mapa pedem a nota à parte. Se a rede faltar nesse
+    # instante, voltam a pedi-la quando ela volta: pelo aviso do browser, ou pelo botão.
+    tuas = [NAZARE, MATOSINHOS]
+    guardadas = "localStorage.setItem('pm:favoritos', JSON.stringify(%s.map(function(i){ return {id: i, n: '', t: 1}; })));" % json.dumps(tuas)
+    _TUAS = "[].map.call(document.querySelectorAll('.fav .pas'), function(e){ return e.textContent ? +e.textContent : null; })"
+    for como, voltar in (('sozinhas', "dispatchEvent(new Event('online'))"), ('com «Tentar outra vez»', "document.querySelector('.procura__outra').click()")):
+        c = novo(390, 844, webgl=True, antes=guardadas + '__rede.falhar = true;')
+        esperar(c, "!!document.querySelector('.procura__outra')", 15)
+        sem = c.js(_TUAS)
+        c.js('__rede.falhar = false; ' + voltar)
+        certas = [nota(f, i) for i in tuas]
+        esperar(c, 'JSON.stringify(%s) === %s' % (_TUAS, json.dumps(json.dumps(certas, separators=(',', ':')))), 10)
+        ver(sem == [None, None] and c.js(_TUAS) == certas, 'a rede volta e as guardadas ganham a nota, %s (%s)' % (como, certas),
+            'as guardadas, %s: sem rede %s, e com ela de volta %s em vez de %s' % (como, sem, c.js(_TUAS), certas))
+        # No Mapa, marca-se sem rede uma praia que não veio na amostra: fica só com o nome,
+        # e os dias em branco.
+        clicar(c, '.capsula__um[data-vista=mapa]')
+        mapa_pronto(c)
+        time.sleep(1)
+        c.js('__rede.falhar = true')
+        ja = set(c.js("Object.keys(JSON.parse(sessionStorage.getItem('pm:vivas') || '{}'))"))
+        nomes = [p['n'] for p in PRAIAS]
+        p = next(p for p in PRAIAS if p['m'] and p['id'] not in ja and nomes.count(p['n']) == 1 and nota(f, p['id']) is not None)
+        escrever(c, p['n'])
+        esperar(c, "!!document.querySelector('#sugestoes [data-i=\"%d\"]')" % p['i'], 5)
+        clicar(c, '#sugestoes [data-i="%d"]' % p['i'])
+        mapa_parado(c)
+        sem = [x['nota'] for x in ler(c)['dias']]
+        c.js("__rede.falhar = false; dispatchEvent(new Event('online'))")
+        certas = [nota(f, p['id'], k) for k in range(6)]
+        esperar(c, "[].map.call(document.querySelectorAll('#dias .dia__nota'), function(e){ return e.textContent; }).join() === '%s'" % ','.join(map(str, certas)), 10)
+        d, e = [x['nota'] for x in ler(c)['dias']], etiqueta(c)
+        ver(sem == [None] * 6 and d == certas and e and e['nota'] == certas[0], 'e a marcada no Mapa também, com os seis dias (%s: %s)' % (p['n'], d),
+            'a marcada no Mapa (%s): sem rede %s; com ela de volta os dias dizem %s em vez de %s, e o nome no mapa %s' % (p['n'], sem, d, certas, e))
+        fechar(c)
+
     # COM RESERVA. A página volta a abrir sem rede: a previsão é a que ficou, e diz-se
     # de que horas; no dia seguinte diz-se também o dia, e os dias acertam-se.
     c = novo(390, 844)

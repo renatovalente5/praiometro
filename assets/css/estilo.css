@@ -282,14 +282,14 @@ button.conta__letra { cursor: pointer; }
 .botao svg { flex: none; }
 .botao[disabled] { cursor: default; opacity: .55; }
 .botao[aria-busy="true"] { opacity: 1; animation: pulsa 1.2s infinite; }
-@media (hover: hover) { .botao:not([disabled]):hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); } }
+@media (hover: hover) { .botao:not([disabled], .botao--apple, .botao--google, .botao--perigo):hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); } }
 /* Os dois de entrar seguem as regras de cada marca, com o mesmo tamanho e o mesmo peso:
    a Apple a preto (a branco no escuro), o Google na versão neutra dele, a que não tem
    contorno, com o «G» de quatro cores. */
-.botao--apple, .botao--apple:not([disabled]):hover { background: #000; color: #fff; }
-.botao--google, .botao--google:not([disabled]):hover { background: #f2f2f2; color: #1f1f1f; }
-@media (prefers-color-scheme: dark) { .botao--apple, .botao--apple:not([disabled]):hover { background: #fff; color: #000; } }
-.botao--perigo, .botao--perigo:not([disabled]):hover { background: var(--erro-luz); color: var(--erro); }
+.botao--apple { background: #000; color: #fff; }
+.botao--google { background: #f2f2f2; color: #1f1f1f; }
+@media (prefers-color-scheme: dark) { .botao--apple { background: #fff; color: #000; } }
+.botao--perigo { background: var(--erro-luz); color: var(--erro); }
 
 .entrar__icone { align-self: center; width: 60px; height: 60px; margin-bottom: .9rem; }
 /* Num telemóvel deitado, os dois botões de entrar cabem se o ícone sair. */

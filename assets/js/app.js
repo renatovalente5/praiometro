@@ -2707,7 +2707,7 @@
     desenharEstrela();
     desenharFavoritos();
     notasDosFavoritos();
-    estado.textContent = msg;
+    estado.textContent = msg.replace('. ', '.\n');      /* uma frase por linha: a segunda não deixa uma palavra sozinha */
     (C.disponivel() ? el('conta-entrar') : el('procura')).focus({ preventScroll: true });
   }
 

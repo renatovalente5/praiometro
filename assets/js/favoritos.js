@@ -154,6 +154,12 @@
       return true;
     },
 
+    /* Quem apaga a conta fica com as praias que tem à vista, e a lista de antes
+       de entrar já não serve para nada. */
+    esquecerDeAntesDeEntrar: function () {
+      try { localStorage.removeItem(CHAVE + '-antes'); } catch (e) { }
+    },
+
     /* Resolve os favoritos guardados contra a lista de praias carregada.
        Primeiro pela coordenada; se o ficheiro de praias for regenerado e o
        ponto tiver andado uns metros, tenta pelo nome antes de desistir.

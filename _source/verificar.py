@@ -1497,11 +1497,42 @@ def sessao(fornecedor='google', email='a@b.pt', nome='Zé Teste'):
          'fornecedor': fornecedor, 'email': email, 'nome': nome})))
 
 
-_CONTA = r"""(function(){ var $ = function(i){ return document.getElementById(i); }, v = function(e){ return !!e.getClientRects().length; };
-  return {entrar: v($('conta-entrar')), menu: v($('conta-menu')), letra: $('conta-inicial').textContent, silhueta: document.querySelectorAll('#conta-inicial svg[data-silhueta]').length,
-    nome: $('conta-nome').textContent, email: $('conta-email').textContent, rotulo: document.querySelector('#conta-menu summary').getAttribute('aria-label'), ativa: Conta.activa(),
+_CONTA = r"""(function(){ var $ = function(i){ return document.getElementById(i); }, v = function(e){ return !!e.getClientRects().length; }, erro = $('entrar-erro');
+  return {entrar: v($('conta-entrar')), circulo: v($('conta-abrir')), letra: $('conta-abrir').textContent, silhueta: document.querySelectorAll('#conta-abrir svg[data-silhueta]').length,
+    rotulo: $('conta-abrir').getAttribute('aria-label'), ativa: Conta.activa(),
     disponivel: Conta.disponivel(), pedidos: performance.getEntriesByType('resource').filter(function(r){ return /praiometro-conta|127\.0\.0\.1:9\//.test(r.name); }).length,
-    guardada: localStorage.getItem('pm:sessao'), erro: $('conta-erro').hidden ? '' : $('conta-erro').textContent, aberto: $('conta-entrar').open}; })()"""
+    guardada: localStorage.getItem('pm:sessao'), erro: erro.hidden ? '' : erro.textContent, aberto: $('entrar').open}; })()"""
+
+# O que o Perfil diz: de quem é a conta, e as praias com a estrela de cada uma.
+_PERFIL = r"""(function(){ var $ = function(i){ return document.getElementById(i); }, v = function(e){ return e.checkVisibility(); };
+  return {aberto: $('perfil').open, letra: $('perfil-letra').textContent, email: $('perfil-email').textContent, com: $('perfil-com').textContent, quantas: $('perfil-quantas').textContent,
+    praias: v($('perfil-lista')) ? [].map.call($('perfil-lista').children, function(l){ var o = l.querySelector('span'); return [l.querySelector('b').textContent, o ? o.textContent : '', l.lastChild.getAttribute('aria-pressed')]; }) : [],
+    vazio: v($('perfil-vazio')) ? $('perfil-vazio').textContent : '', apagar: v($('conta-apagar'))}; })()"""
+
+# UMA CONTA DE ENSAIO, dentro da página e no lugar do Worker: as praias dela ficam no
+# sessionStorage, para passarem de uma página para a outra. `__conta.falha` põe-na a
+# responder com esse erro; aberta com name = 'prende', não responde até ao `soltar()`.
+_CONTA_VIVA = r"""(function(){
+  var rede = window.fetch, K = 'ensaio:conta', A = '%s', q = window.__conta = {pedidos: [], falha: 0, presa: /prende/.test(name)};
+  try { localStorage.setItem('pm:api', A); } catch(e) {}
+  var ler = function(){ return JSON.parse(sessionStorage.getItem(K) || '[]'); }, por = function(v){ sessionStorage.setItem(K, JSON.stringify(v)); };
+  var ok = function(v, n){ return new Response(v === undefined ? '' : JSON.stringify(v), {status: n || 200}); };
+  window.fetch = function(u, o){
+    var url = String(u && u.url || u), m = (o || {}).method || 'GET';
+    if(url.indexOf(A) !== 0) return rede(u, o);
+    var c = new URL(url).pathname;
+    q.pedidos.push(m + ' ' + c);
+    return new Promise(function(r){ if(q.presa) q.soltar = function(){ q.presa = false; r(); }; else setTimeout(r, 20); }).then(function(){
+      if(q.falha) return ok({erro: 'ensaio'}, q.falha);
+      if(c === '/entrar') return ok({token: new Array(44).join('T'), id: '00000000-0000-4000-8000-000000000009', fornecedor: JSON.parse(o.body).fornecedor, nome: '', email: 'maria.santos@exemplo.pt'});
+      if(c === '/conta/apagar') por([]);
+      if(c !== '/favoritos') return ok({});
+      if(m === 'GET') return ok(ler());
+      if(m === 'POST') { por(JSON.parse(o.body).map(function(x, i){ return {praia_id: x.praia_id, nome: x.nome, criado_em: new Date(Date.now() - i).toISOString()}; }).concat(ler())); return ok(undefined, 201); }
+      var id = new URL(url).searchParams.get('praia_id'), v = ler();
+      por(v.filter(function(x){ return x.praia_id !== id; }));
+      return ok(v.filter(function(x){ return x.praia_id === id; })); }); };
+})();""" % API_MORTA
 
 
 @seccao('5', 'conta')
@@ -1509,25 +1540,30 @@ def _():
     notas()
     c = novo(375, 812)
     d = c.js(_CONTA)
-    ver(d['entrar'] and d['disponivel'] and not d['menu'] and not d['ativa'] and not d['pedidos'], 'sem sessão: «Entrar» à vista, e nem um pedido à conta',
+    ver(d['entrar'] and d['disponivel'] and not d['circulo'] and not d['ativa'] and not d['pedidos'], 'sem sessão: «Entrar» à vista, e nem um pedido à conta',
         'sem sessão a conta está assim: %s' % d)
-    clicar(c, '#conta-entrar summary')
-    b = c.js("""[].map.call(document.querySelectorAll('#conta-entrar [data-entrar]'), function(b){ var r = b.getBoundingClientRect();
+    clicar(c, '#conta-entrar')
+    parado(c)
+    b = c.js("""[].map.call(document.querySelectorAll('#entrar[open] [data-entrar]'), function(b){ var r = b.getBoundingClientRect();
       return [b.dataset.entrar, Math.round(r.height), Math.round(r.width), b.textContent.trim()]; })""")
     ver([x[0] for x in b] == ['apple', 'google'] and min(x[1] for x in b) >= 44 and b[0][1:3] == b[1][1:3] and 'Apple' in b[0][3] and 'Google' in b[1][3],
         'os dois botões, Apple e Google, do mesmo tamanho (%d px de altura)' % b[0][1], 'os botões de entrar: %s' % b)
 
-    # Com sessão a caixa troca por completo. A letra é a do EMAIL, e a Apple, que
-    # não dá nome, mostra-o por extenso; sem email nenhum, uma silhueta.
-    for f, email, nome, esp in (('google', 'a@b.pt', 'Zé Teste', ('A', 0, 'Zé Teste', 'a@b.pt')),
-                                ('apple', 'x7k2@privaterelay.appleid.com', '', ('X', 0, 'x7k2@privaterelay.appleid.com', '')),
+    # Com sessão, um círculo com a letra do EMAIL; sem email nenhum, uma silhueta. O
+    # toque abre logo o Perfil, que diz de quem é a conta e com quem se entrou.
+    for f, email, nome, esp in (('google', 'a@b.pt', 'Zé Teste', ('A', 0, 'a@b.pt', 'Entraste com o Google')),
+                                ('apple', 'x7k2@privaterelay.appleid.com', '', ('X', 0, 'x7k2@privaterelay.appleid.com', 'Entraste com a Apple')),
                                 ('apple', '', '', ('', 1, 'Conta Apple', ''))):
         c.js(sessao(f, email, nome))
         ir(c, '/')
-        d = c.js(_CONTA)
-        ver(not d['entrar'] and d['menu'] and d['ativa'] and (d['letra'], d['silhueta'], d['nome'], d['email']) == esp and d['rotulo'] == 'A tua conta: ' + esp[2],
+        clicar(c, '#conta-abrir')
+        d, p = c.js(_CONTA), c.js(_PERFIL)
+        ver(not d['entrar'] and d['circulo'] and d['ativa'] and p['aberto'] and (d['letra'], d['silhueta'], p['email'], p['com']) == esp and d['rotulo'] == 'A tua conta: ' + esp[2],
             'com sessão (%s, %s): «%s» no círculo, e a conta inalcançável não a fecha' % (f, email or 'sem email', d['letra'] or 'silhueta'),
-            'com sessão (%s, %s) a conta está assim: %s' % (f, email, d))
+            'com sessão (%s, %s) a conta está assim: %s; e o Perfil: %s' % (f, email, d, p))
+        outra = 'a Apple' if f == 'google' else 'o Google'
+        if not (p['vazio'].startswith('Toca na estrela de uma praia') and 'entrar com %s?' % outra in p['vazio'] and not p['quantas'] and not p['apagar']):
+            erro('o Perfil de uma conta sem praias (%s) está assim: %s' % (f, p))
     # Uma sessão do tempo do Supabase já não abre nada, e sai.
     c.js("localStorage.setItem('pm:sessao', JSON.stringify({access_token: 'x', refresh_token: 'y', expira: 4102444800000, id: '0', email: 'a@b.pt', nome: 'Z'}))")
     ir(c, '/')
@@ -1551,7 +1587,7 @@ def _():
         c.js("localStorage.clear(); sessionStorage.clear()")
         ir(c, '/praia-de-carcavelos/')
         c.documentos[:] = []
-        clicar(c, '#conta-entrar summary')
+        clicar(c, '#conta-entrar')
         c.cmd('Network.emulateNetworkConditions', offline=True, latency=0, downloadThroughput=0, uploadThroughput=0)
         mala = json.loads(c.js("document.querySelector('[data-entrar=%s]').click(), sessionStorage.getItem('pm:entrada') || 'null'" % f))
         for _i in range(100):
@@ -1611,23 +1647,26 @@ def _():
       Conta.adiar({op: 'add', id: '40.1000,-8.1000', n: 'A'}); return Conta.pendentes().map(function(x){ return x.op + x.id; }).sort(); })()""")
     ver(d == ['add40.1000,-8.1000', 'add41.2000,-8.2000'], 'na fila por cumprir, a última ação sobre a mesma praia manda', 'a fila de pendentes ficou %s' % d)
 
-    # Os dois menus fecham com um toque fora e com Escape, que devolve o foco.
-    for qual in ('conta-menu', 'conta-entrar'):
-        c.js("localStorage.clear(); sessionStorage.clear();" + (sessao() if qual == 'conta-menu' else ''))
+    # Os dois painéis fecham no X, com um toque fora (que não chega ao que está por
+    # trás: ali é a caixa da procura) e com Escape, que devolve o foco ao botão.
+    for qual, botao in (('perfil', '#conta-abrir'), ('entrar', '#conta-entrar')):
+        c.js("localStorage.clear(); sessionStorage.clear();" + (sessao() if qual == 'perfil' else ''))
         ir(c, '/')
-        clicar(c, '#%s summary' % qual)
-        abriu = c.js("document.getElementById('%s').open" % qual)
-        clicar(c, (190.0, 760.0) if qual == 'conta-entrar' else (30.0, 560.0))
-        fora = c.js("document.getElementById('%s').open" % qual)
-        if c.js("document.body.dataset.vista") != 'inicio':     # o toque fora caiu no desenho de Portugal
-            c.js("history.back()")
-            esperar(c, "document.body.dataset.vista === 'inicio'", 5)
-        c.js("document.querySelector('#%s summary').focus()" % qual)
-        tecla(c, 'Enter')
-        tecla(c, 'Escape')
-        d = [abriu, fora, c.js("document.getElementById('%s').open" % qual), c.js("document.activeElement === document.querySelector('#%s summary')" % qual)]
-        ver(d == [True, False, False, True], '#%s fecha com um toque fora e com Escape, e o foco volta ao botão' % qual,
-            '#%s: abre, fica aberto depois do toque fora, fica aberto depois do Escape, foco no botão = %s' % (qual, d))
+        d = []
+        for fecha in ('#%s .painel__x' % qual, (150.0, 115.0), 'Escape'):
+            if fecha == 'Escape':
+                c.js("document.querySelector('%s').focus()" % botao)
+                tecla(c, 'Enter')
+            else:
+                clicar(c, botao)
+            parado(c)
+            d.append(c.js("document.getElementById('%s').open" % qual))
+            tecla(c, fecha) if fecha == 'Escape' else clicar(c, fecha)
+            parado(c)
+            d.append(c.js("document.getElementById('%s').open" % qual))
+            d.append(foco(c))
+        ver(d == [True, False, botao] * 3, '#%s fecha no X, com um toque fora e com Escape, e o foco volta ao botão' % qual,
+            '#%s, com o X, com um toque fora e com Escape: abre, continua aberto, foco = %s' % (qual, d))
 
 
 # NAVEGAÇÃO PRIVADA, e browsers com o armazenamento desligado: atira tudo, ao
@@ -1678,62 +1717,203 @@ def _():
         tecla(c, 'Enter')
         veio = bool(esperar(c, _CARTAO % (json.dumps(carcavelos), 'null'), 10))
         d, u = ler(c), c.js("""(function(){ var v = function(i){ return !!document.getElementById(i).getClientRects().length; };
-          return {estrela: v('v-estrela'), entrar: v('conta-entrar'), menu: v('conta-menu'), tira: document.querySelectorAll('#favoritos:not([hidden]) .fav').length, erros: __erros}; })()""")
+          return {estrela: v('v-estrela'), entrar: v('conta-entrar'), circulo: v('conta-abrir'), tira: document.querySelectorAll('#favoritos:not([hidden]) .fav').length, erros: __erros}; })()""")
         ver(lista and n and veio and d['praia'] == 'Praia de Carcavelos' and d['nota'] == nota(f, carcavelos) and len(d['partes']) == 2 and not u['erros'],
             'sem o %s a lista, a procura e a previsão continuam' % falta, 'sem o %s: «As melhores hoje» %s, %d sugestões, a previsão de %s %s, nota %s, o ecrã diz «%s», erros %s'
             % (falta, 'aparece' if lista else 'não aparece', n, d['praia'], 'chega' if veio else 'não chega ao cartão', d['nota'], d['estado'], u['erros'][:3]))
         if glob in ('Conta', 'Favoritos'):
-            ver(u['tira'] == tira and u['estrela'] == estrela and not u['entrar'] and not u['menu'], '  e saem a estrela e a conta; ficam %d praias guardadas' % tira,
+            ver(u['tira'] == tira and u['estrela'] == estrela and not u['entrar'] and not u['circulo'], '  e saem a estrela e a conta; ficam %d praias guardadas' % tira,
                 'sem o %s, o que sobra está assim: %s' % (falta, u))
         fechar(c)
 
 
-# AS JANELAS DA CONTA NUM ECRÃ BAIXO. O topo fica e o corpo rola: com ele no fim, o
-# último botão tem de estar inteiro dentro da janela. A janela em si não se rola
-# daqui: um dedo também não a rola, e era assim que o defeito se escondia.
+# OS PAINÉIS DA CONTA NUM ECRÃ BAIXO. O topo fica e o corpo rola: com ele no fim, o
+# último botão tem de estar inteiro dentro do painel. O painel em si não se rola
+# daqui: um dedo também não o rola, e era assim que o defeito se escondia.
 _JANELA = r"""(function(id, ultimo){
-  var p = document.getElementById(id), k = p.querySelector('.painel__corpo'), b = document.getElementById(ultimo), x = p.querySelector('.painel__x');
+  var p = document.getElementById(id), k = p.querySelector('.painel__corpo'), b = document.querySelector(ultimo), x = p.querySelector('.painel__x');
   var topo = function(){ return x ? Math.round(x.getBoundingClientRect().top - p.getBoundingClientRect().top) : 1; }, antes = topo();
   k.scrollTop = 1e6;
   var P = p.getBoundingClientRect(), B = b.getBoundingClientRect(), z = document.elementFromPoint(B.left + B.width / 2, B.bottom - 3);
   return {aberta: p.open, noEcra: P.top >= 0 && P.left >= 0 && P.bottom <= innerHeight && P.right <= innerWidth, falta: Math.max(0, Math.round(B.bottom - P.bottom)),
     toca: !!z && b.contains(z), topoFica: antes > 0 && topo() === antes, rolada: p.scrollTop}; })('%s', '%s')"""
 
+# Quem tem o foco tem de se ver inteiro, e não por trás do que fica preso ao fundo.
+_FOCO_A_VISTA = r"""(function(a){ var b = a.getBoundingClientRect(), x = b.left + b.width / 2;
+  return [b.top + 4, b.bottom - 4].every(function(y){ var t = document.elementFromPoint(x, y); return !!t && (t === a || a.contains(t)); }) ? '' : (a.getAttribute('aria-label') || a.textContent).trim(); })(document.activeElement)"""
 
-@seccao('5d', 'as janelas da conta, num ecrã baixo')
+
+@seccao('5d', 'os painéis da conta, num ecrã baixo e com o teclado')
 def _():
     notas()
-    c = novo(375, 667, antes=sessao())
+    quinze = json.dumps(json.dumps([{'id': p['id'], 'n': p['n'], 't': 1} for p in PRAIAS[:15]]))
+    com = sessao() + "localStorage.setItem('pm:favoritos', %s);" % quinze
+    c = novo(375, 667)
     maus, vistas = [], 0
     for larg, alt in ((375, 667), (844, 390), (320, 568)):
         tamanho(c, larg, alt)
-        ir(c, '/')
-        clicar(c, '#conta-menu summary')
-        clicar(c, '#conta-perfil')
-        for janela, nome, ultimo in (('perfil', 'o Perfil', 'conta-apagar'), ('confirmar', 'a pergunta de apagar', 'confirmar-sim')):
-            if janela == 'confirmar':
-                c.js("document.getElementById('conta-apagar').click()")
-            esperar(c, "document.getElementById('%s').open" % janela, 3)
-            parado(c)
-            d = c.js(_JANELA % (janela, ultimo))
-            vistas += 1
-            if d != {'aberta': True, 'noEcra': True, 'falta': 0, 'toca': True, 'topoFica': True, 'rolada': 0}:
-                maus.append('%d×%d, %s, rolado até ao fim: %s' % (larg, alt, nome, 'faltam %d px do botão «%s»' % (d['falta'], c.js("document.getElementById('%s').textContent" % ultimo)) if d['falta'] else d))
-    ver(not maus and vistas == 6, 'o Perfil e a pergunta de apagar cabem no ecrã, e chega-se ao último botão dos dois (375×667, 844×390 e 320×568)', 'as janelas da conta: %s' % ' | '.join(maus))
-    # Com o teclado: Escape fecha uma de cada vez, e não se perde o lugar.
-    tamanho(c, 1280, 800)
+        for arranque, passos in (('', (('#conta-entrar', 'entrar', '#entrar [data-entrar=google]'),)),
+                                 (com, (('#conta-abrir', 'perfil', '#perfil-mais summary'), ('#perfil-mais summary', 'perfil', '#conta-apagar'), ('#conta-apagar', 'confirmar', '#confirmar-sim')))):
+            c.js('localStorage.clear();' + arranque)
+            ir(c, '/')
+            for carrega, janela, ultimo in passos:
+                clicar(c, carrega)
+                parado(c)
+                d = c.js(_JANELA % (janela, ultimo))
+                vistas += 1
+                if d != {'aberta': True, 'noEcra': True, 'falta': 0, 'toca': True, 'topoFica': True, 'rolada': 0}:
+                    maus.append('%d×%d, #%s, rolado até ao fim: %s' % (larg, alt, janela, 'faltam %d px de «%s»' % (d['falta'], c.js("document.querySelector('%s').textContent.trim()" % ultimo)) if d['falta'] else d))
+    ver(not maus and vistas == 12, '«Entrar», o Perfil com 15 praias e a pergunta de apagar cabem no ecrã, e chega-se ao último botão de todos (375×667, 844×390 e 320×568)', 'os painéis da conta: %s' % ' | '.join(maus))
+
+    # Com o teclado, no computador: o foco nunca fica escondido, há contorno à volta dele,
+    # e Escape fecha um painel de cada vez, sem se perder o lugar.
+    tamanho(c, 1280, 700)
     ir(c, '/')
-    for q in ('#conta-menu summary', '#conta-perfil', '#conta-apagar'):
+    c.js("document.getElementById('conta-abrir').focus()")
+    tecla(c, 'Enter')
+    parado(c)
+    escondidos, vistos = [], set()
+    for _i in range(34):
+        x = c.js(_FOCO_A_VISTA)
+        vistos.add(c.js("[].indexOf.call(document.querySelectorAll('#perfil *'), document.activeElement)"))
+        if x:
+            escondidos.append(x)
+        tecla(c, 'Tab')
+    ver(not escondidos and len(vistos - {-1}) == 33, 'com o Tab passa-se pelo Perfil todo (%d comandos), e o que tem o foco está sempre à vista' % len(vistos),
+        'no Perfil, com o Tab, passou-se por %d comandos e ficaram escondidos: %s' % (len(vistos), escondidos[:4]))
+    for q in ('#perfil-mais summary', '#conta-apagar'):
         c.js("document.querySelector('%s').focus()" % q)
         tecla(c, 'Enter')
-    ver(c.js("document.getElementById('confirmar').open && document.activeElement.id") == 'confirmar-nao', 'com o teclado chega-se à pergunta, já em «Cancelar»', 'com o teclado, a pergunta de apagar abre com o foco em %s' % foco(c))
+        parado(c)
+    d = c.js("[document.getElementById('confirmar').open && document.activeElement.id, getComputedStyle(document.activeElement).outlineStyle]")
+    ver(d[0] == 'confirmar-nao' and d[1] != 'none', 'com o teclado chega-se à pergunta, já em «Cancelar», e vê-se o contorno do foco', 'com o teclado, a pergunta de apagar abre com o foco e o contorno: %s' % d)
     v = []
     for janela in ('confirmar', 'perfil'):
         tecla(c, 'Escape')
         esperar(c, "!document.getElementById('%s').open" % janela, 3)
         v.append([c.js("document.getElementById('confirmar').open"), c.js("document.getElementById('perfil').open"), foco(c)])
-    ver(v[0] == [False, True, '#conta-apagar'], 'Escape fecha a pergunta e volta ao botão de apagar', 'Escape na pergunta de apagar: pergunta aberta, Perfil aberto, foco = %s' % v[0])
-    ver(v[1][:2] == [False, False] and c.js("!!document.activeElement.closest('#conta')"), 'e outro fecha o Perfil e volta ao botão da conta', 'Escape no Perfil: pergunta aberta, Perfil aberto = %s, e o foco fica em %s, em vez de voltar ao botão da conta' % (v[1][:2], v[1][2]))
+    ver(v == [[False, True, '#conta-apagar'], [False, False, '#conta-abrir']], 'Escape fecha a pergunta e volta ao «Apagar a conta»; outro fecha o Perfil e volta ao círculo', 'com dois Escapes: pergunta aberta, Perfil aberto, foco = %s' % v)
+    # Com o rato não há contorno nenhum, nem no que recebe o foco por código (Safari).
+    clicar(c, '#conta-abrir')
+    parado(c)
+    d = c.js("[document.getElementById('perfil').open, document.documentElement.classList.contains('ponteiro'), getComputedStyle(document.activeElement).outlineStyle]")
+    ver(d == [True, True, 'none'], 'com o rato, o painel abre sem contornos à volta dos botões', 'com o rato: aberto, marcado como rato, contorno = %s' % d)
+
+
+def arrastar(c, x, y, dy, passos=8, ms=16):
+    """Um dedo a descer (ou a subir) devagar, e a largar."""
+    c.cmd('Input.dispatchTouchEvent', type='touchStart', touchPoints=[{'x': x, 'y': y}])
+    for i in range(1, passos + 1):
+        c.cmd('Input.dispatchTouchEvent', type='touchMove', touchPoints=[{'x': x, 'y': y + dy * i / passos}])
+        time.sleep(ms / 1000)
+    c.cmd('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    time.sleep(.05)
+    parado(c)
+
+
+# DO PRINCÍPIO AO FIM, num telemóvel: entra-se, veem-se as praias da conta, tira-se uma,
+# abre-se outra, termina-se a sessão e apaga-se a conta.
+@seccao('5e', 'a conta, do princípio ao fim')
+def _():
+    notas()
+    CARCAVELOS = next(p['id'] for p in PRAIAS if p['n'] == 'Praia de Carcavelos')
+    c = novo(390, 844, antes=_CONTA_VIVA)
+    na_conta = lambda: [x['praia_id'] for x in c.js("JSON.parse(sessionStorage.getItem('ensaio:conta') || '[]')")]
+    guardadas = lambda: [x['id'] for x in json.loads(c.js("localStorage.getItem('pm:favoritos') || '[]'"))]
+    fav = lambda *ids: json.dumps(json.dumps([{'id': i, 'n': PORID[i]['n'], 't': 1} for i in ids]))
+
+    # A VOLTA da Apple. Enquanto a conta não responde, o botão di-lo; quando responde, as
+    # praias dela juntam-se às que já cá estavam.
+    E = 'E' * 32
+    c.js("localStorage.setItem('pm:favoritos', %s); Favoritos.guardarAntesDeEntrar();" % fav(FURADOURO))
+    ir(c, '/')
+    c.js("Favoritos.guardarAntesDeEntrar(); sessionStorage.setItem('ensaio:conta', %s); sessionStorage.setItem('pm:entrada', %s); name = 'prende'"
+         % (json.dumps(json.dumps([{'praia_id': i, 'nome': PORID[i]['n'], 'criado_em': '2026-12-0%dT10:00:00Z' % k} for k, i in ((2, NAZARE), (1, CARCAVELOS))])),
+            json.dumps(json.dumps({'fornecedor': 'apple', 'estado': E, 'nonce': 'N' * 43, 'volta': '/'}))))
+    ir(c, '/privacidade.html', "!window.__velha && document.readyState === 'complete'")
+    ir(c, '/#code=c.1&id_token=a.b.c&state=' + E)
+    d = c.js("(function(b){ return [b.textContent, b.getAttribute('aria-busy'), !!b.getClientRects().length, location.hash]; })(document.getElementById('conta-entrar'))")
+    clicar(c, '#conta-entrar')
+    ver(d == ['A entrar…', 'true', True, ''] and not c.js(_CONTA)['aberto'], 'de volta da Apple, enquanto a conta não responde: «A entrar…»', 'de volta da Apple, com a conta por responder, o botão está assim: %s' % d)
+    c.js("name = ''; __conta.soltar()")
+    esperar(c, "Conta.activa() && Favoritos.lista().length === 3 && document.querySelectorAll('.fav').length === 3", 8)
+    d = c.js(_CONTA)
+    ver(d['circulo'] and not d['entrar'] and d['letra'] == 'M' and not d['aberto'] and guardadas() == [NAZARE, CARCAVELOS, FURADOURO] and esperar(c, "JSON.parse(sessionStorage.getItem('ensaio:conta')).length === 3", 5),
+        'e entra: o círculo com a letra, e as praias da conta juntas às deste aparelho', 'depois de entrar: %s; guardadas %s; na conta %s' % (d, guardadas(), na_conta()))
+
+    # O PERFIL: quem entrou e as praias, com a estrela de cada uma.
+    clicar(c, '#conta-abrir')
+    parado(c)
+    p = c.js(_PERFIL)
+    ver(p == {'aberto': True, 'letra': 'M', 'email': 'maria.santos@exemplo.pt', 'com': 'Entraste com a Apple', 'quantas': '3 de 15', 'vazio': '', 'apagar': False,
+              'praias': [['Nazaré', '', 'true'], ['Carcavelos', 'Cascais', 'true'], ['Furadouro', 'Ovar', 'true']]},
+        'o Perfil diz quem entrou, com quem e as praias, e não deixa o «Apagar a conta» à vista', 'o Perfil diz: %s' % p)
+    clicar(c, '.perfil__estrela', 1)
+    p, foi = c.js(_PERFIL), esperar(c, "JSON.parse(sessionStorage.getItem('ensaio:conta')).length === 2", 5)
+    ver(foi and p['quantas'] == '2 de 15' and [x[2] for x in p['praias']] == ['true', 'false', 'true'] and CARCAVELOS not in guardadas() + na_conta(),
+        'a estrela tira a praia do aparelho e da conta, e a linha fica para se voltar atrás', 'depois de tirar Carcavelos: %s; guardadas %s; na conta %s' % (p, guardadas(), na_conta()))
+    clicar(c, '.perfil__estrela', 1)
+    p, foi = c.js(_PERFIL), esperar(c, "JSON.parse(sessionStorage.getItem('ensaio:conta')).length === 3", 5)
+    ver(foi and p['quantas'] == '3 de 15' and [x[2] for x in p['praias']] == ['true'] * 3 and CARCAVELOS in guardadas(), 'outro toque volta a guardá-la', 'depois de voltar a guardar Carcavelos: %s; guardadas %s; na conta %s' % (p, guardadas(), na_conta()))
+
+    # A FOLHA DESCE COM O DEDO; um puxão pequeno não a fecha, e a página de trás não anda.
+    d = []
+    for dy in (60, 220):
+        arrastar(c, 120, c.js("document.getElementById('perfil-email').getBoundingClientRect().top"), dy, ms=40 if dy == 60 else 16)
+        d.append([c.js("document.getElementById('perfil').open"), c.js("document.getElementById('perfil').style.transform")])
+    ver(d == [[True, ''], [False, '']], 'a folha fecha-se puxando-a para baixo, e um puxão pequeno não chega', 'puxar 60 e depois 220 px: %s' % d)
+    clicar(c, '#conta-abrir')
+    parado(c)
+    c.cmd('Input.synthesizeScrollGesture', x=195, y=60, yDistance=-40, xDistance=0, gestureSourceType='touch', speed=600)
+    c.cmd('Input.synthesizeScrollGesture', x=195, y=400, yDistance=-300, xDistance=0, gestureSourceType='touch', speed=1200)
+    d = c.js("[scrollY, document.getElementById('perfil').open]")
+    ver(d == [0, True], 'com ela aberta, os dedos não rolam a página de trás', 'com a folha aberta, a página de trás rolou %s px; continua aberta: %s' % tuple(d))
+    clicar(c, '.perfil__praia', guardadas().index(CARCAVELOS))
+    d = cartao(c, CARCAVELOS)
+    ver(d['praia'] == 'Praia de Carcavelos' and not c.js("document.getElementById('perfil').open"), 'tocar numa praia fecha o Perfil e abre-a', 'depois de tocar em Carcavelos: %s, Perfil aberto: %s' % (d['praia'], c.js("document.getElementById('perfil').open")))
+
+    # TERMINAR SESSÃO devolve o aparelho ao que era antes de entrar.
+    clicar(c, '#conta-abrir')
+    parado(c)
+    clicar(c, '#conta-sair')
+    parado(c)
+    d = c.js(_CONTA)
+    x = [c.js("document.getElementById('perfil').open"), foco(c), guardadas(), sorted(na_conta()), ler(c)['estado']]
+    ver(d['entrar'] and not d['circulo'] and d['guardada'] is None and x == [False, '#conta-entrar', [FURADOURO], sorted([FURADOURO, NAZARE, CARCAVELOS]), 'Sessão terminada. As tuas praias continuam na conta.'],
+        'terminar sessão: «%s», e o aparelho fica com as praias de antes' % x[4], 'depois de terminar sessão: %s; Perfil aberto, foco, guardadas, na conta e frase: %s' % (d, x))
+
+    # APAGAR pergunta primeiro; se falhar, di-lo ali; e as praias ficam no aparelho, que é
+    # o que a pergunta promete, mesmo a quem entrou num aparelho sem nenhuma.
+    c.js("localStorage.setItem('pm:favoritos', '[]')")
+    ir(c, '/')
+    c.js("Favoritos.guardarAntesDeEntrar(); localStorage.setItem('pm:sessao', JSON.stringify({token: 'T', id: '9', fornecedor: 'google', nome: '', email: 'maria.santos@exemplo.pt'}))")
+    ir(c, '/')
+    esperar(c, "document.querySelectorAll('.fav').length === 3", 8)
+    for q in ('#conta-abrir', '#perfil-mais summary', '#conta-apagar'):
+        clicar(c, q)
+        parado(c)
+    pergunta = c.js("document.getElementById('confirmar-texto').textContent")
+    clicar(c, '#confirmar-nao')
+    parado(c)
+    ver(pergunta == 'A conta e as 3 praias guardadas nela são apagadas para sempre. Neste aparelho, as praias ficam.' and c.js("[document.getElementById('confirmar').open, document.getElementById('perfil').open]") == [False, True]
+        and 'POST /conta/apagar' not in c.js('__conta.pedidos'), 'a pergunta diz o que se perde e o que fica, e «Cancelar» não apaga nada', 'a pergunta diz «%s»; pedidos depois de «Cancelar»: %s' % (pergunta, c.js('__conta.pedidos')))
+    clicar(c, '#conta-apagar')
+    parado(c)
+    c.js('__conta.falha = 500')
+    clicar(c, '#confirmar-sim')
+    esperar(c, "!document.getElementById('confirmar-erro').hidden", 5)
+    d = c.js("[document.getElementById('confirmar').open, document.getElementById('confirmar-erro').textContent, document.getElementById('confirmar-sim').textContent, document.getElementById('confirmar-sim').disabled, Conta.activa()]")
+    ver(d == [True, 'Não conseguimos apagar a conta. Tenta outra vez daqui a pouco.', 'Apagar para sempre', False, True], 'se a conta não responde, a pergunta fica e di-lo', 'com a conta a falhar: %s' % d)
+    c.js('__conta.falha = 0')
+    clicar(c, '#confirmar-sim')
+    esperar(c, '!Conta.activa()', 5)
+    parado(c)
+    d = [c.js("[].map.call(document.querySelectorAll('dialog'), function(x){ return x.open; }).indexOf(true)"), foco(c), sorted(guardadas()), na_conta(), ler(c)['estado']]
+    tres = sorted([FURADOURO, NAZARE, CARCAVELOS])
+    ver(d == [-1, '#conta-entrar', tres, [], 'Conta apagada. As praias ficaram neste aparelho.'], 'e apaga: «%s», e ficaram' % d[4], 'depois de apagar: painel aberto, foco, guardadas, na conta e frase = %s' % d)
+    ir(c, '/')
+    d = [sorted(guardadas()), c.js("localStorage.getItem('pm:favoritos-antes')"), c.js(_CONTA)['entrar']]
+    ver(d == [tres, None, True], 'e continuam lá depois de recarregar', 'depois de recarregar: guardadas, lista de antes e «Entrar» = %s' % d)
 
 
 # AS PÁGINAS DE TEXTO: nada a rolar para o lado, e tudo legível até ao fundo. A janela
@@ -2852,7 +3032,7 @@ def _():
 # fora. E, no telemóvel, o que se carrega tem o tamanho de um dedo.
 _PARA_O_LADO = r"""(function(larg){
   var l = document.getElementById('lado'), fora = [];
-  document.querySelectorAll('.app *, .capsula *').forEach(function(e){
+  document.querySelectorAll('.app *, .capsula *, dialog[open], dialog[open] *').forEach(function(e){
     var b = e.getBoundingClientRect(); if(b.width < 3 || b.height < 3 || (b.left >= -1 && b.right <= larg + 1)) return;
     for(var p = e.parentElement; p && p !== document.body; p = p.parentElement) if(getComputedStyle(p).overflowX !== 'visible') return;
     fora.push('<' + e.tagName.toLowerCase() + '> «' + e.textContent.trim().slice(0, 30) + '»'); });
@@ -2873,7 +3053,7 @@ _SOBRE_O_MAPA = r"""(function(){
 # Mede-se onde o toque pega, ponto a ponto, e não a caixa do CSS. Ficam de fora as
 # ligações do rodapé e as que vão no meio de uma frase.
 _DEDO = r"""(function(){
-  var maus = [], vistos = 0, janela = document.querySelector('dialog[open]');
+  var maus = [], vistos = 0, janela = [].slice.call(document.querySelectorAll('dialog[open]')).pop();
   [].forEach.call((janela || document).querySelectorAll('button, summary, input, [role=option]:not(.sugestao--titulo), a[href]'), function(e){
     if(!e.getClientRects().length || (e.tagName === 'A' && (e.closest('.rodape, .texto') || e.matches('.salta, .grande__fonte') || getComputedStyle(e).display === 'inline'))) return;
     e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
@@ -2940,14 +3120,17 @@ def _():
                 medir('o Mapa', telas, dedo)
                 c.js("history.back()")
                 tamanho(c, 390, 844)
-                # Os menus da conta, o Perfil e a pergunta de apagar.
-                for com, abre in ((None, ('#conta-entrar summary',)), (sessao(), ('#conta-menu summary', '#conta-perfil', '#conta-apagar'))):
-                    c.js('localStorage.clear();' + (com or ''))
-                    ir(c, '/')
-                    for q in abre:
-                        clicar(c, q)
-                        parado(c)
-                        medir('a conta', ((390, 844),), (390,))
+                # Os painéis da conta, com as praias de nome mais comprido e um email que não acaba.
+                comprido = sessao('apple', 'uma.pessoa.com.um.email.mesmo.muito.comprido@privaterelay.appleid.com', '') + "localStorage.setItem('pm:favoritos', %s);" % guardadas
+                for tam in ((390, 844), (320, 568)):
+                    tamanho(c, *tam)
+                    for com, abre in ((None, ('#conta-entrar',)), (comprido, ('#conta-abrir', '#perfil-mais summary', '#conta-apagar'))):
+                        c.js('localStorage.clear();' + (com or ''))
+                        ir(c, '/')
+                        for q in abre:
+                            clicar(c, q)
+                            parado(c)
+                            medir('a conta', (tam,), (tam[0],))
             fechar(c)
 
     # O que já se mediu diz-se, mesmo que uma página larga demais tenha estragado o resto.
@@ -2995,8 +3178,8 @@ def _():
             pares = {'%s sobre %s' % x: razao(rgb[x[0]], rgb[x[1]]) for x in (('numero', 'verde'), ('numero', 'amarelo'), ('numero', 'vermelho'), ('nome', 'terra'), ('nome', 'mata'), ('nome', 'cidade'))}
             ver(min(pares.values()) >= 4.5 and [t[0][x] for x in ('verde', 'amarelo', 'vermelho', 'numero')] == t[1], 'contraste, %s, o que se lê dentro do mapa: de %.1f para cima' % (rot, min(pares.values())),
                 'contraste, %s, no mapa: %s; cores do mapa %s, das pastilhas %s' % (rot, {k: round(v, 2) for k, v in pares.items() if v < 4.5}, [t[0][x] for x in ('verde', 'amarelo', 'vermelho', 'numero')], t[1]))
-            clicar(c, '#conta-entrar summary')
-            aqui(rot + ', «Entrar»', '#conta')
+            clicar(c, '#conta-entrar')
+            aqui(rot + ', «Entrar»', '#entrar')
             tecla(c, 'Escape')
             escrever(c, 'lagos')
             tecla(c, 'ArrowDown')
@@ -3027,12 +3210,17 @@ def _():
             notas(None)
             ir(c, '/')
             esperar(c, "!!document.querySelector('.procura__outra')", 15)
-            clicar(c, '#conta-menu summary')
-            aqui(rot + ', a conta aberta, e «Tentar outra vez»')
-            clicar(c, '#conta-perfil')
-            aqui(rot + ', o Perfil')
+            aqui(rot + ', «Tentar outra vez»')
+            # O Perfil com uma praia guardada e outra acabada de tirar, e com as definições abertas.
+            c.js("localStorage.setItem('pm:favoritos', %s)" % json.dumps(json.dumps([{'id': i, 'n': PORID[i]['n'], 't': 1} for i in (FURADOURO, NAZARE)])))
+            ir(c, '/')
+            for q in ('#conta-abrir', '.perfil__estrela', '#perfil-mais summary'):
+                clicar(c, q)
+                parado(c)
+            aqui(rot + ', o Perfil', '#perfil')
             clicar(c, '#conta-apagar')
-            aqui(rot + ', a pergunta de apagar a conta')
+            c.js("var e = document.getElementById('confirmar-erro'); e.textContent = 'Não conseguimos apagar a conta.'; e.hidden = false")
+            aqui(rot + ', a pergunta de apagar a conta', '#confirmar')
             notas()
             fechar(c)
 

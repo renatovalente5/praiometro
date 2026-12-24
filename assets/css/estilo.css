@@ -64,6 +64,9 @@
      praias e nas listas (as cores são as do assets/mapa/estilo.js) */
   --pas-verde: #ffb000; --pas-amarelo: #e6cb90; --pas-vermelho: #a9b8c5; --pas-tinta: #0e1b24;
 
+  /* o que correu mal e o que não se desfaz, e a estrela de uma praia guardada */
+  --erro: #a5281f; --erro-luz: #fbebe9; --estrela: #b87400;
+
   /* o mapa */
   --mar-mapa: #cfe3ee;
   --terra-mapa: #fbfaf7;
@@ -98,6 +101,7 @@
     --dial-on: #ffffff;
     --dial-off: rgba(255, 255, 255, .2);
     --pas-verde: #ffb000; --pas-amarelo: #d0b67e; --pas-vermelho: #7d93a5; --pas-tinta: #0b1a24;
+    --erro: #ff9b91; --erro-luz: #3a2126; --estrela: var(--sol);
     --mar-mapa: #071c29;
     --terra-mapa: #132f3e;
     --mar-ilhas: #0d2a3a; --terra-ilhas: #2a5469;
@@ -153,6 +157,9 @@ a { color: inherit; }
    código; um contorno à volta de meia página não diz a ninguém onde está. */
 .resultado:focus, .resultado:focus-visible { outline: none; }
 #principal:focus, #principal:focus-visible { outline: none; }
+/* O Safari põe-no também no que recebe o foco por código a seguir a um clique (o painel
+   que abre, o botão que o abriu): com o rato ou com o dedo, não se mostra (app.js). */
+.painel:focus, .ponteiro :is(a, button, summary):focus-visible { outline: none; }
 
 /* ================================================== O ECRÃ, EM DUAS PARTES ==== */
 /* No telemóvel vê-se uma de cada vez (`data-vista` do <body>): o `lado`, que é a
@@ -194,102 +201,181 @@ a { color: inherit; }
 @media (min-width: 600px) { .marca__claim { font-size: 18px; padding-left: 64.6px; } }
 
 /* ========================================================== A CONTA ==== */
-.conta__entrar > summary {
-  list-style: none; display: inline-flex; align-items: center; cursor: pointer;
-  font-size: .88rem; font-weight: 600; color: var(--tinta);
-  background: var(--carta); border: 0; border-radius: 999px;
-  padding: .5rem 1.05rem; min-height: 44px;
+.conta__entrar {
+  display: inline-flex; align-items: center; cursor: pointer; min-height: 44px; padding: .5rem 1.05rem;
+  background: var(--carta); color: var(--tinta); border: 0; border-radius: 999px; font-size: .88rem; font-weight: 600;
 }
-.conta__entrar > summary::-webkit-details-marker { display: none; }
 /* Só onde há rato: num telemóvel o `:hover` fica colado ao último sítio tocado, e a
    linha parecia escolhida. Vale para todos os deste ficheiro. */
-@media (hover: hover) { .conta__entrar > summary:hover { background: var(--carta-2); } }
-.conta__entrar[open] > summary { background: var(--carta-2); }
-.conta__entrar .conta__corpo { width: min(18.5rem, calc(100vw - 2 * var(--gutter))); gap: .6rem; }
-/* Os dois botões seguem as regras de cada marca — a Apple a preto (branco no
-   escuro), o Google em branco com o «G» de quatro cores — com a mesma altura,
-   o mesmo peso e a Apple primeiro: nenhum parece a escolha secundária. */
-.entrar {
-  display: flex; align-items: center; justify-content: center; gap: .55rem;
-  width: 100%; min-height: 44px; padding: 0 1rem; border-radius: 12px; cursor: pointer;
-  font: inherit; font-size: .95rem; font-weight: 600;
-}
-.entrar svg { flex: none; }
-.entrar[disabled] { opacity: .6; cursor: default; }
-.entrar--apple { background: #000; color: #fff; border: 1px solid #000; }
-.entrar--google { background: #fff; color: #1f1f1f; border: 1px solid #747775; }
-@media (prefers-color-scheme: dark) {
-  .entrar--apple { background: #fff; color: #000; border-color: #fff; }
-  .entrar--google { background: #131314; color: #e3e3e3; border-color: #8e918f; }
-}
-.conta__inicial svg { display: block; }
-.conta__menu > summary { list-style: none; cursor: pointer; display: inline-flex; border-radius: 50%; }
-.conta__menu > summary::-webkit-details-marker { display: none; }
-.conta__inicial {
-  width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+@media (hover: hover) { .conta__entrar:hover { background: var(--carta-2); } }
+.conta__entrar[aria-busy="true"] { color: var(--tinta-2); cursor: default; animation: pulsa 1.2s infinite; }
+.conta__letra {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%;
   background: var(--marca); color: var(--carta); font-weight: 800; font-size: 1rem;
 }
-.conta__corpo {
-  position: absolute; top: calc(100% + .5rem); right: 0;
-  width: min(17rem, calc(100vw - 2 * var(--gutter)));
-  background: var(--carta); border-radius: var(--raio-g);
-  box-shadow: var(--sombra-alta); padding: .9rem; display: grid; gap: .5rem; text-align: left;
-}
-.conta__quem { display: grid; gap: .1rem; font-size: .9rem; word-break: break-word; }
-.conta__quem span { color: var(--tinta-3); font-size: .84rem; }
-.conta__nota { font-size: .82rem; color: var(--tinta-2); line-height: 1.45; }
-.conta__erro { font-size: .84rem; line-height: 1.4; font-weight: 600; color: #a5281f; }
-@media (prefers-color-scheme: dark) { .conta__erro { color: #ff9b91; } }
-.conta__botao {
-  font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer; text-align: left;
-  padding: .6rem .8rem; border-radius: 14px; min-height: 44px;
-  background: var(--carta-2); border: 1px solid transparent; color: var(--tinta);
-}
-@media (hover: hover) { .conta__botao:hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); } }
-.painel__bloco .conta__botao { background: var(--carta); }   /* dentro de uma caixa, para se ver que é um botão */
-@media (hover: hover) { .painel__bloco .conta__botao:hover { background: color-mix(in oklab, var(--carta) 92%, var(--tinta)); } }
-.conta__botao--perigo { color: #a5281f; }
-@media (prefers-color-scheme: dark) { .conta__botao--perigo { color: #ff9b91; } }
-.conta__botao[disabled] { opacity: .6; cursor: default; }
+.conta__letra svg { display: block; }
+button.conta__letra { cursor: pointer; }
 
 /* ======================================================== OS PAINÉIS ==== */
-/* <dialog> com showModal(): o foco fica preso lá dentro, o resto da página
-   fica inerte para os leitores de ecrã, e há o ::backdrop. */
+/* «Entrar», o Perfil e a pergunta de apagar: <dialog> com showModal(), e por isso o
+   foco fica lá dentro e o resto da página fica inerte. No telemóvel são uma folha que
+   sobe do fundo e desce com o dedo; a partir dos 600 px, uma caixa por baixo do botão
+   da conta (o app.js dá-lhe o sítio, em --cima e --lado). Quem rola é o corpo, e nunca
+   a folha: num ecrã baixo, o último botão ficava fora do alcance.
+
+   NO SAFARI DO IPHONE há duas tiras fora do alcance da página, a da hora e a da barra
+   dele, que ele pinta com a cor do que está encostado à borda (medido no iOS 27).
+   - Em baixo, encostada ao fundo, a folha e a tira são uma só. Mas ele não lê a cor de
+     uma zona que rola, nem a de um `padding` ou de um ::after: quer um elemento com a cor
+     dele, encostado à borda. É o .painel__rebordo.
+   - Em cima, só a lê no instante em que a folha abre, e a tira fica clara: o escurecido
+     começa do nada, porque cheio acabava ali num corte. */
 .painel {
-  width: min(30rem, calc(100vw - 2 * var(--gutter)));
-  max-height: min(85svh, 44rem);
-  padding: 0; border: 0; border-radius: var(--raio-c);
-  background: var(--carta); color: var(--tinta); box-shadow: var(--sombra);
-  overflow: hidden; text-align: left;
+  position: fixed; z-index: 100; top: auto; right: 0; bottom: 0; left: 0;
+  width: auto; max-width: none; height: auto; max-height: 88vh; max-height: min(88dvh, 44rem);
+  margin: 0; padding: 0 0 max(.75rem, env(safe-area-inset-bottom, 0px)); border: 0; border-radius: 32px 32px 0 0; overflow: hidden;
+  background: var(--carta); color: var(--tinta); box-shadow: var(--sombra-alta); text-align: center;
 }
-/* O topo fica e o corpo rola no que SOBRA. Com a altura toda da janela no corpo,
-   num ecrã baixo o fim (o botão de apagar a conta) ficava fora do alcance. */
 .painel[open] { display: flex; flex-direction: column; }
-.painel::backdrop { background: rgba(6, 22, 32, .45); backdrop-filter: blur(3px); }
-.painel__topo {
-  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
-  padding: 1rem 1.1rem .6rem; flex: none;
+.painel:not([open]) { display: none; pointer-events: none; }   /* o <dialog> de um browser antigo não se esconde sozinho */
+.painel::backdrop { background: linear-gradient(transparent, rgba(6, 22, 32, .45) 8rem); }
+.painel--solto { box-shadow: 0 0 0 200vmax rgba(6, 22, 32, .45); }   /* sem showModal(): escurece ele o que está à volta */
+.painel__corpo {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 3.5rem;
+  display: flex; flex-direction: column; padding: 2rem 1.25rem .5rem;
+  /* o que rola desfaz-se antes da pega, em cima, e antes do rebordo; sem rolar, ali só há folga */
+  -webkit-mask-image: linear-gradient(transparent .6rem, #000 2rem, #000 calc(100% - .75rem), transparent);
+  mask-image: linear-gradient(transparent .6rem, #000 2rem, #000 calc(100% - .75rem), transparent);
 }
-.painel__titulo { font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em; }
+.painel__corpo > * { flex: none; }
+.painel__rebordo { position: absolute; z-index: 2; right: 0; bottom: 0; left: 0; height: max(.75rem, env(safe-area-inset-bottom, 0px)); background: var(--carta); }
 .painel__x {
-  flex: none; width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer;
-  background: var(--carta-2); border: 0; border-radius: 50%; color: var(--tinta);
+  position: absolute; z-index: 2; top: .6rem; right: .6rem; width: 44px; height: 44px; padding: 0;
+  display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--tinta-2); cursor: pointer;
 }
-.painel__x svg { width: 18px; height: 18px; }
-.painel__corpo { padding: .4rem 1.1rem 1.2rem; display: grid; gap: .9rem; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
-.painel__bloco { display: grid; gap: .4rem; padding: .9rem 1rem; background: var(--carta-2); border-radius: var(--raio-g); }
-.painel__sub { font-size: .95rem; font-weight: 700; color: var(--tinta); }
-.painel__nota { font-size: .88rem; color: var(--tinta-2); line-height: 1.5; }
-.painel__nota a { color: var(--tinta); font-weight: 600; }
-.painel__linha { font-size: 1rem; font-weight: 700; }
-.painel--curto { width: min(24rem, calc(100vw - 2 * var(--gutter))); }
-.painel--curto .painel__corpo { padding-top: 1.2rem; }
-.painel--curto .painel__titulo { margin-bottom: .2rem; }
-.painel__accoes { display: grid; gap: .5rem; margin-top: .3rem; }
-.painel__accoes .conta__botao { text-align: center; padding: .65rem; }
-@media (min-width: 26rem) {
-  .painel__accoes { grid-auto-flow: column; justify-content: end; }
-  .painel__accoes .conta__botao { padding: .65rem 1.1rem; }
+.painel__x::before { content: ""; position: absolute; z-index: -1; inset: 5px; border-radius: 50%; background: var(--carta-2); }
+.painel__x svg { width: 20px; height: 20px; }
+@media (hover: hover) { .painel__x:hover { color: var(--tinta); } }
+.painel__titulo { font-size: 1.5rem; font-weight: 800; letter-spacing: -.025em; line-height: 1.2; }
+.painel__frase { margin: .4rem auto 1.4rem; max-width: 19rem; color: var(--tinta-2); line-height: 1.45; text-wrap: balance; }
+.painel__nota { margin-top: 1rem; font-size: .88rem; color: var(--tinta-3); }
+.painel__nota a { color: var(--tinta-2); font-weight: 600; }
+.painel__erro {
+  margin: 0 0 1rem; padding: .75rem 1rem; border-radius: 18px; background: var(--erro-luz); color: var(--erro);
+  font-size: .92rem; font-weight: 600; line-height: 1.4; text-wrap: balance;
+}
+/* A pega da folha: só onde há dedo para a puxar. */
+@media (hover: none) and (max-width: 599.98px) {
+  .painel::before {
+    content: ""; position: absolute; z-index: 1; top: .5rem; left: 50%; width: 36px; height: 5px; margin-left: -18px;
+    border-radius: 3px; background: var(--borda);
+  }
+}
+
+.botao {
+  display: flex; align-items: center; justify-content: center; gap: .6rem; width: 100%; min-height: 50px; padding: .6rem 1.2rem;
+  border: 1px solid transparent; border-radius: 999px; background: var(--carta-2); color: var(--tinta); cursor: pointer;
+  font-size: 1rem; font-weight: 700;
+}
+.botao + .botao { margin-top: .6rem; }
+.botao svg { flex: none; }
+.botao[disabled] { cursor: default; opacity: .55; }
+.botao[aria-busy="true"] { opacity: 1; animation: pulsa 1.2s infinite; }
+@media (hover: hover) { .botao:not([disabled]):hover { background: color-mix(in oklab, var(--carta-2) 92%, var(--tinta)); } }
+/* Os dois de entrar seguem as regras de cada marca, com o mesmo tamanho e o mesmo peso:
+   a Apple a preto (a branco no escuro), o Google na versão neutra dele, a que não tem
+   contorno, com o «G» de quatro cores. */
+.botao--apple, .botao--apple:not([disabled]):hover { background: #000; color: #fff; }
+.botao--google, .botao--google:not([disabled]):hover { background: #f2f2f2; color: #1f1f1f; }
+@media (prefers-color-scheme: dark) { .botao--apple, .botao--apple:not([disabled]):hover { background: #fff; color: #000; } }
+.botao--perigo, .botao--perigo:not([disabled]):hover { background: var(--erro-luz); color: var(--erro); }
+
+.entrar__icone { align-self: center; width: 60px; height: 60px; margin-bottom: .9rem; }
+/* Num telemóvel deitado, os dois botões de entrar cabem se o ícone sair. */
+@media (max-height: 480px) { .entrar__icone, .perfil__letra { display: none; } }
+
+/* O PERFIL */
+.perfil__letra { align-self: center; width: 72px; height: 72px; margin-bottom: .75rem; font-size: 1.75rem; }
+.perfil__letra svg { width: 34px; height: 34px; }
+.perfil__email { font-size: 1.08rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.perfil__com { font-size: .92rem; color: var(--tinta-2); }
+.perfil__cab { display: flex; align-items: baseline; justify-content: space-between; margin: 1.4rem .3rem .5rem; }
+.perfil__cab h3 { font-size: 1rem; font-weight: 700; }
+.perfil__cab span { font-size: .88rem; color: var(--tinta-3); }
+.perfil__lista { background: var(--carta-2); border-radius: 22px; }
+.perfil__lista li { position: relative; display: flex; align-items: center; }
+.perfil__lista li + li::before { content: ""; position: absolute; top: 0; left: 1rem; right: 1rem; height: 1px; background: var(--borda); }
+.perfil__praia {
+  flex: 1; min-width: 0; min-height: 50px; padding: 0 0 0 1rem; border: 0; background: none; cursor: pointer; text-align: left;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-radius: 22px;
+}
+.perfil__praia b { font-weight: 700; }
+.perfil__praia span { margin-left: .5rem; font-size: .9rem; color: var(--tinta-3); }
+.perfil__estrela {
+  flex: none; width: 50px; height: 50px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: none;
+  color: var(--tinta-3); cursor: pointer;
+}
+.perfil__estrela svg { width: 22px; height: 22px; }
+.perfil__estrela[aria-pressed="true"] { color: var(--estrela); }
+.perfil__estrela[aria-pressed="true"] svg { fill: currentColor; }
+.perfil__vazio { padding: 1.1rem 1.2rem; border-radius: 22px; background: var(--carta-2); color: var(--tinta-2); font-size: .95rem; line-height: 1.45; text-wrap: balance; }
+.perfil__vazio span { display: block; margin-top: .5rem; }
+/* O fim fica à vista enquanto a lista rola por trás dele, se houver altura para isso, e
+   ela desfaz-se ao chegar lá em vez de acabar num corte. */
+.perfil__pe { margin: 0 -1.25rem -.5rem; padding: 1.1rem 1.25rem 0; background: linear-gradient(transparent, var(--carta) 1.1rem); }
+@media (min-height: 560px) {
+  .perfil__pe { position: sticky; z-index: 1; bottom: -.5rem; }
+  #perfil .painel__corpo { scroll-padding-bottom: 11.5rem; }   /* com o Tab, a praia com o foco não fica por trás dele */
+}
+.perfil__mais summary {
+  display: inline-flex; align-items: center; justify-content: center; gap: .25rem; min-height: 44px; padding: 0 .8rem; margin-top: .25rem;
+  list-style: none; cursor: pointer; border-radius: 999px; color: var(--tinta-2); font-size: .92rem; font-weight: 600;
+}
+.perfil__mais summary::-webkit-details-marker { display: none; }
+.perfil__mais summary svg { width: 18px; height: 18px; transition: transform var(--t); }
+.perfil__mais[open] summary svg { transform: rotate(180deg); }
+.perfil__mais p { display: flex; justify-content: center; gap: .4rem; }
+.perfil__mais :is(a, button) {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 .8rem; border: 0; background: none; cursor: pointer;
+  border-radius: 999px; font-size: .92rem; font-weight: 600; color: var(--tinta-2);
+}
+.perfil__mais button { color: var(--erro); }
+
+/* A PERGUNTA de apagar */
+.painel--pergunta .painel__titulo { font-size: 1.3rem; }
+
+/* O movimento: a folha sobe, a caixa abre a partir do botão. Onde o browser ainda não
+   sabe animar um <dialog>, abre e fecha logo. */
+.painel { transform: translateY(calc(100% + 2rem)); transition: transform .24s cubic-bezier(.4, 0, 1, 1); }
+.painel::backdrop { opacity: 0; transition: opacity .24s; }
+.painel[open] { transform: none; transition: transform .38s cubic-bezier(.32, .72, 0, 1); }
+.painel[open]::backdrop { opacity: 1; transition: opacity .3s; }
+.painel--puxa[open] { transform: translateY(var(--desce)); transition: none; }   /* com o dedo a puxar (app.js) */
+/* No iPhone, o rebordo cresce com ela e continua encostado à borda do ecrã: passava lá o
+   «Terminar sessão», e a tira do Safari ficava azul mesmo depois de a folha voltar. */
+@supports (-webkit-touch-callout: none) {
+  .painel__rebordo { transition: height .38s cubic-bezier(.32, .72, 0, 1); }
+  .painel--puxa .painel__rebordo { height: calc(var(--desce) + .75rem); transition: none; }
+}
+@supports (transition-behavior: allow-discrete) {
+  .painel { transition: transform .24s cubic-bezier(.4, 0, 1, 1), opacity .16s, display .24s allow-discrete, overlay .24s allow-discrete; }
+  .painel::backdrop { transition: opacity .24s, display .24s allow-discrete, overlay .24s allow-discrete; }
+}
+@starting-style {
+  .painel[open] { transform: translateY(calc(100% + 2rem)); }
+  .painel[open]::backdrop { opacity: 0; }
+}
+@media (min-width: 600px) {
+  .painel {
+    top: var(--cima, 5rem); right: var(--lado, 1rem); bottom: auto; left: auto; width: 23.375rem; border-radius: 32px;
+    max-height: calc(100vh - var(--cima, 5rem) - 1rem); max-height: calc(100dvh - var(--cima, 5rem) - 1rem);
+    transform: translateY(-.5rem) scale(.96); transform-origin: calc(100% - 22px) 0; opacity: 0;
+  }
+  .painel::backdrop { background: transparent; }
+  .painel[open] { opacity: 1; transition: transform .22s cubic-bezier(.2, 0, 0, 1), opacity .16s; }
+  @starting-style { .painel[open] { transform: translateY(-.5rem) scale(.96); opacity: 0; } }
+  .painel--pergunta { top: 0; right: 0; bottom: 0; left: 0; margin: auto; height: fit-content; max-height: calc(100vh - 2rem); transform-origin: center; }
+  .painel--pergunta::backdrop { background: rgba(6, 22, 32, .45); }
 }
 
 /* ======================================================== A PASTILHA ==== */
@@ -457,9 +543,8 @@ a { color: inherit; }
 .fechar { display: none; }
 .estrela__texto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (hover: hover) { .estrela:hover, .fechar:hover { color: var(--tinta); } }
-.estrela[aria-pressed="true"] { color: #b87400; }
+.estrela[aria-pressed="true"] { color: var(--estrela); }
 .estrela[aria-pressed="true"] svg { fill: currentColor; }
-@media (prefers-color-scheme: dark) { .estrela[aria-pressed="true"] { color: var(--sol); } }
 .estrela:active, .fechar:active { transform: scale(.92); }
 
 /* ----------------------------------------------------- O MOSTRADOR ---- */
@@ -814,12 +899,13 @@ button.bloco__cabeca:active { background: color-mix(in oklab, var(--p-icone) 10%
 @media (prefers-reduced-motion: reduce) {
   .estrela, .fechar, .bloco__seta, .dia, .fav, .procura__perto, .d-sol, .grande__tela, .onde__tela, .dois__um, .capsula__um { transition: none; }
   .estrela:active, .fechar:active, .procura__perto:active { transform: none; }
-  .procura__perto[aria-busy="true"] { animation: none; opacity: .6; }
+  .procura__perto[aria-busy="true"], .conta__entrar[aria-busy="true"], .botao[aria-busy="true"] { animation: none; opacity: .6; }
+  .painel, .painel[open], .painel::backdrop, .painel[open]::backdrop, .perfil__mais summary svg { transition: none; }
 }
 @media (forced-colors: active) {
   .dia[aria-selected="true"], .fav[aria-current="true"], .dois__um[aria-checked="true"], .capsula__um[aria-current="page"] { outline: 3px solid Highlight; outline-offset: -3px; }
   .dias, .fav, .veredicto, .procura__caixa, .pas, .capsula, .ilha, .grande__voltar, .dois, .etiqueta { border: 1px solid CanvasText; }
-  .bloco__cabeca { border: 1px solid CanvasText; }
+  .bloco__cabeca, .painel { border: 1px solid CanvasText; }
   .bloco__palavra, .bloco__icone, .bloco__seta, .nums__icone { color: CanvasText; }
   .nums__linha, .nums__ordem { border-top-color: CanvasText; }
   .d-on, .d-sol { fill: CanvasText; }

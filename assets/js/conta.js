@@ -358,7 +358,7 @@
      não aceita nenhum id vindo daqui: apaga a conta da sessão que pede. */
   function apagarConta() {
     return pedir('/conta/apagar', { method: 'POST' }).then(function () {
-      return sair();
+      sair();      /* sem esperar: a sessão já não existe do lado de lá */
     });
   }
 

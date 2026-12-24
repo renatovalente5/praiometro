@@ -96,41 +96,13 @@
   <header class="topo">
     <!-- A caixa fica sempre, com altura reservada; o que está lá dentro é que
          só aparece quando se sabe se há sessão, para não piscar «Entrar» a
-         quem já entrou nem empurrar a página quando decide. -->
+         quem já entrou nem empurrar a página quando decide. Cada botão abre o
+         seu painel, no fim do documento. O círculo leva a inicial, e não a
+         fotografia do Google: carregá-la seria contar ao Google cada abertura
+         da página. -->
     <div class="conta" id="conta">
-      <!-- Entrar com a Apple ou com o Google: os dois botões seguem as regras
-           de cada marca (logótipo, cor e texto), e a Apple não fica atrás. -->
-      <details class="conta__entrar" id="conta-entrar" hidden>
-        <summary>Entrar</summary>
-        <div class="conta__corpo">
-          <p class="conta__nota">Para teres as tuas praias em todos os aparelhos.</p>
-          <p class="conta__erro" id="conta-erro" role="alert" hidden></p>
-          <button class="entrar entrar--apple" type="button" data-entrar="apple">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
-            Continuar com a Apple
-          </button>
-          <button class="entrar entrar--google" type="button" data-entrar="google">
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="#4285F4" d="M23 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7c2.2-2 3.4-5 3.4-8.6Z"/><path fill="#34A853" d="M12 24c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.5-2-6.4-4.7H1.8v3C3.7 21.5 7.6 24 12 24Z"/><path fill="#FBBC05" d="M5.6 14.7a7.2 7.2 0 0 1 0-4.6v-3H1.8a12 12 0 0 0 0 10.6l3.8-3Z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.2.6 4.4 1.7l3.3-3.3C17.7 1.2 15.1 0 12 0 7.6 0 3.7 2.5 1.8 6.2l3.8 2.9C6.5 6.7 9 4.8 12 4.8Z"/></svg>
-            Continuar com o Google
-          </button>
-        </div>
-      </details>
-      <details class="conta__menu" id="conta-menu" hidden>
-        <summary>
-          <!-- A inicial, e não a fotografia do Google: carregá-la seria contar
-               ao Google cada abertura da página. -->
-          <span class="conta__inicial" id="conta-inicial" aria-hidden="true"></span>
-          <span class="visually-hidden">A tua conta</span>
-        </summary>
-        <!-- Só o essencial e nada de irreversível: apagar a conta estava aqui,
-             a um clique de distância do avatar, ao lado de «Terminar sessão» e
-             parecido com ele. Passou para dentro do Perfil. -->
-        <div class="conta__corpo">
-          <p class="conta__quem"><strong id="conta-nome"></strong><span id="conta-email"></span></p>
-          <button class="conta__botao" id="conta-perfil" type="button">Perfil</button>
-          <button class="conta__botao" id="conta-sair" type="button">Terminar sessão</button>
-        </div>
-      </details>
+      <button class="conta__entrar" id="conta-entrar" type="button" aria-haspopup="dialog" hidden>Entrar</button>
+      <button class="conta__letra" id="conta-abrir" type="button" aria-haspopup="dialog" hidden></button>
     </div>
 
     <!-- O <h1> diz a marca E a pergunta a que o site responde. Sozinha, a
@@ -317,66 +289,72 @@
     <a class="capsula__um" href="/mapa/" data-vista="mapa" aria-label="Mapa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.5 3.5 6.5V19.5L9 17.5l6 2 5.5-2V4.5L15 6.5ZM9 4.5v13M15 6.5v13"/></svg></a>
   </nav>
 
-  <!-- Os diálogos vivem aqui, e não dentro do <header>, para não porem um
-       <h2>Perfil</h2> e quatro <h3> ANTES do <h1> da página. São chamados só
-       por getElementById, e o showModal() promove-os ao top layer venham
-       de onde vierem no documento. -->
-    <!-- ================================================ PERFIL ========= -->
-    <dialog class="painel" id="perfil" aria-labelledby="perfil-t">
-      <div class="painel__topo">
-        <h2 class="painel__titulo" id="perfil-t">Perfil</h2>
-        <button class="painel__x" id="perfil-fechar" type="button" aria-label="Fechar o perfil">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
+  <!-- OS PAINÉIS DA CONTA. Vivem aqui, e não dentro do <header>, para não porem
+       os títulos deles ANTES do <h1> da página. No telemóvel são uma folha que
+       sobe do fundo; no computador, uma caixa por baixo do botão da conta. -->
+  <!-- Entrar com a Apple ou com o Google: os dois botões seguem as regras de
+       cada marca (logótipo, cor e texto), e a Apple não fica atrás. -->
+  <dialog class="painel" id="entrar" aria-labelledby="entrar-t">
+    <button class="painel__x" type="button" aria-label="Fechar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg>
+    </button>
+    <div class="painel__corpo">
+      <img class="entrar__icone" src="/assets/img/favicon.svg" width="60" height="60" alt="" />
+      <h2 class="painel__titulo" id="entrar-t">Entrar</h2>
+      <p class="painel__frase">Para teres as tuas praias no telemóvel e no computador.</p>
+      <p class="painel__erro" id="entrar-erro" role="alert" hidden></p>
+      <button class="botao botao--apple" type="button" data-entrar="apple">
+        <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
+        Continuar com a Apple
+      </button>
+      <button class="botao botao--google" type="button" data-entrar="google">
+        <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18"><path fill="#4285F4" d="M23 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7c2.2-2 3.4-5 3.4-8.6Z"/><path fill="#34A853" d="M12 24c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.5-2-6.4-4.7H1.8v3C3.7 21.5 7.6 24 12 24Z"/><path fill="#FBBC05" d="M5.6 14.7a7.2 7.2 0 0 1 0-4.6v-3H1.8a12 12 0 0 0 0 10.6l3.8-3Z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.2.6 4.4 1.7l3.3-3.3C17.7 1.2 15.1 0 12 0 7.6 0 3.7 2.5 1.8 6.2l3.8 2.9C6.5 6.7 9 4.8 12 4.8Z"/></svg>
+        Continuar com o Google
+      </button>
+      <p class="painel__nota">A conta guarda só as tuas praias. <a href="/privacidade.html">Privacidade</a></p>
+    </div>
+    <div class="painel__rebordo"></div>
+  </dialog>
+
+  <!-- O PERFIL é um painel só: quem entrou, as praias (a estrela tira-as) e
+       «Terminar sessão». O que não se desfaz fica um nível abaixo, fechado. -->
+  <dialog class="painel" id="perfil" aria-labelledby="perfil-t">
+    <button class="painel__x" type="button" aria-label="Fechar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg>
+    </button>
+    <div class="painel__corpo">
+      <h2 class="visually-hidden" id="perfil-t">A tua conta</h2>
+      <span class="conta__letra perfil__letra" id="perfil-letra" aria-hidden="true"></span>
+      <p class="perfil__email" id="perfil-email"></p>
+      <p class="perfil__com" id="perfil-com"></p>
+      <div class="perfil__cab">
+        <h3 id="perfil-praias-t">As tuas praias</h3>
+        <span id="perfil-quantas"></span>
       </div>
-
-      <div class="painel__corpo">
-        <section class="painel__bloco">
-          <h3 class="painel__sub">Conta</h3>
-          <p class="conta__quem"><strong id="perfil-nome"></strong><span id="perfil-email"></span></p>
-          <!-- «Com este email» enganava: o mesmo email na Apple e no Google são
-               duas contas diferentes, cada uma com as suas praias. -->
-          <p class="painel__nota">As tuas praias ficam guardadas na conta e aparecem em qualquer aparelho
-            onde entres <span id="perfil-como">com esta conta</span>.</p>
-        </section>
-
-        <section class="painel__bloco">
-          <h3 class="painel__sub">Praias guardadas</h3>
-          <p class="painel__linha"><span id="perfil-quantas">—</span></p>
-          <p class="painel__nota">O limite são 15.</p>
-        </section>
-
-        <section class="painel__bloco">
-          <h3 class="painel__sub">Privacidade</h3>
-          <p class="painel__nota">Não há cookies nem publicidade, e não seguimos ninguém entre sites.
-            O que guardamos e porquê está na <a href="/privacidade.html">política de privacidade</a>.</p>
-        </section>
-
-        <!-- Numa caixa à parte: a diferença entre «Terminar sessão» e «apagar
-             tudo para sempre» tem de se ver antes do clique. -->
-        <section class="painel__bloco">
-          <h3 class="painel__sub">Apagar a conta</h3>
-          <p class="painel__nota">Apaga a ligação à Apple ou ao Google e as praias guardadas na conta.
-            Não há forma de recuperar. As praias guardadas neste aparelho ficam.</p>
-          <button class="conta__botao conta__botao--perigo" id="conta-apagar" type="button">Apagar a conta e os dados</button>
-        </section>
+      <ul class="perfil__lista" id="perfil-lista" aria-labelledby="perfil-praias-t"></ul>
+      <p class="perfil__vazio" id="perfil-vazio" hidden></p>
+      <div class="perfil__pe">
+        <button class="botao" id="conta-sair" type="button">Terminar sessão</button>
+        <details class="perfil__mais" id="perfil-mais">
+          <summary>Definições da conta <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary>
+          <p><a href="/privacidade.html">Privacidade</a><button id="conta-apagar" type="button">Apagar a conta</button></p>
+        </details>
       </div>
-    </dialog>
+    </div>
+    <div class="painel__rebordo"></div>
+  </dialog>
 
-    <!-- ============================================ CONFIRMAÇÃO ======== -->
-    <dialog class="painel painel--curto" id="confirmar" aria-labelledby="confirmar-t">
-      <div class="painel__corpo">
-        <h2 class="painel__titulo" id="confirmar-t">Apagar a conta e os dados?</h2>
-        <p class="painel__nota" id="confirmar-texto">Isto apaga a ligação à Apple ou ao Google e as praias
-          guardadas na conta. <strong>Não há forma de recuperar.</strong> As praias guardadas neste
-          aparelho ficam.</p>
-        <div class="painel__accoes">
-          <button class="conta__botao" id="confirmar-nao" type="button">Cancelar</button>
-          <button class="conta__botao conta__botao--perigo" id="confirmar-sim" type="button">Apagar para sempre</button>
-        </div>
-      </div>
-    </dialog>
-
+  <!-- Apagar pergunta sempre primeiro, e o texto diz o que se perde e o que fica. -->
+  <dialog class="painel painel--pergunta" id="confirmar" aria-labelledby="confirmar-t" aria-describedby="confirmar-texto">
+    <div class="painel__corpo">
+      <h2 class="painel__titulo" id="confirmar-t">Apagar a conta?</h2>
+      <p class="painel__frase" id="confirmar-texto"></p>
+      <p class="painel__erro" id="confirmar-erro" role="alert" hidden></p>
+      <button class="botao" id="confirmar-nao" type="button">Cancelar</button>
+      <button class="botao botao--perigo" id="confirmar-sim" type="button">Apagar para sempre</button>
+    </div>
+    <div class="painel__rebordo"></div>
+  </dialog>
 
   <script src="/assets/js/modelo.js"></script>
   <script src="/assets/js/notas.js"></script>

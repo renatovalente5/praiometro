@@ -1774,6 +1774,7 @@
     substituir: function () { return { lista: [], deixados: [] }; },
     guardarAntesDeEntrar: function () { },
     reporDeAntesDeEntrar: function () { return false; },
+    esquecerDeAntesDeEntrar: function () { },
     resolver: function () { return []; },
     aoMudar: function () { }
   };
@@ -2454,196 +2455,301 @@
   var SILHUETA = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" data-silhueta><path fill="currentColor" d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm0 2c-4.4 0-8 2.5-8 5.5V21h16v-1.5c0-3-3.6-5.5-8-5.5Z"/></svg>';
 
   function nomeDe(quem) {
-    return quem.nome || quem.email || (quem.fornecedor === 'apple' ? 'Conta Apple' : 'A tua conta');
+    return quem.email || (quem.fornecedor === 'apple' ? 'Conta Apple' : 'Conta Google');
   }
 
   /* A letra do círculo é a primeira do EMAIL, na Apple e no Google: o email é
      o que diz qual das contas está aberta, e a Apple não dá nome nenhum. */
-  function letraDe(quem) {
+  function porLetra(n, quem) {
     var base = Array.from((quem.email || quem.nome || '').trim());
-    return base.length ? base[0].toUpperCase() : '';
+    if (base.length) n.textContent = base[0].toUpperCase();
+    else n.innerHTML = SILHUETA;
   }
 
   function desenharConta() {
     /* As páginas de praia não vão ter a caixa da conta. Sem esta guarda, a
        primeira linha rebentava e levava atrás tudo o que corre depois. */
     if (!el('conta')) return;
-    var quem = C.quem();
-    el('conta-entrar').hidden = !!quem || !C.disponivel();
-    if (quem) el('conta-entrar').open = false;
+    var quem = C.quem(), entrar = el('conta-entrar'), abrir = el('conta-abrir');
+    entrar.hidden = !!quem || !C.disponivel();
+    entrar.textContent = 'Entrar';
+    entrar.removeAttribute('aria-busy');
     /* Sem nada para mostrar, não se reserva a altura: só faz sentido guardá-la
        para o caso em que algo vai mesmo aparecer. */
     el('conta').classList.toggle('conta--vazia', !quem && !C.disponivel());
-    el('conta-menu').hidden = !quem;
-    if (!quem) { el('conta-menu').open = false; return; }
-    var nome = nomeDe(quem);
-    var ini = el('conta-inicial');
-    var letra = letraDe(quem);
-    if (letra) ini.textContent = letra;
-    else ini.innerHTML = SILHUETA;
-    el('conta-nome').textContent = nome;
-    el('conta-email').textContent = quem.email && quem.email !== nome ? quem.email : '';
-    el('conta-menu').querySelector('summary').setAttribute('aria-label', 'A tua conta: ' + nome);
+    abrir.hidden = !quem;
+    /* A sessão pode acabar com o Perfil aberto: terminada noutro aparelho, por exemplo. */
+    if (!quem) { fecharPainel('perfil'); return; }
+    porLetra(abrir, quem);
+    abrir.setAttribute('aria-label', 'A tua conta: ' + nomeDe(quem));
   }
 
-  function botoesEntrar(ligados) {
-    [].forEach.call(doc.querySelectorAll('[data-entrar]'), function (b) { b.disabled = !ligados; });
+  /* ---------------------------------------------------------- os painéis */
+
+  /* «Entrar», o Perfil e a pergunta de apagar. O showModal() prende o foco, deixa
+     o resto da página inerte, fecha com o Escape e devolve o foco a quem o abriu.
+     Sem ele (o Safari de antes de 2022) o painel abre à mesma, por cima de tudo. */
+  var FOLHA = matchMedia('(max-width: 599.98px)');      /* a mesma medida do estilo.css */
+
+  function aberto(id) { return !!el(id) && el(id).hasAttribute('open'); }
+  function abrirPainel(id) {
+    var d = el(id);
+    if (!d || aberto(id)) return;
+    porNoSitio(d);
+    prenderPagina(true);
+    if (d.showModal) d.showModal();
+    else { d.classList.add('painel--solto'); d.setAttribute('open', ''); }
+    d.querySelector('.painel__corpo').scrollTop = 0;
   }
-  /* A falha da entrada fica DENTRO do «Entrar», ao lado dos botões para tentar
-     outra vez. Na linha de estado da procura não durava: a previsão da praia
-     que abre a seguir limpa-a, e a mensagem piscava e sumia. */
-  function falhaDaEntrada(texto) {
-    var e = el('conta-erro');
+  function fecharPainel(id) {
+    if (!aberto(id)) return;
+    if (el(id).close) el(id).close(); else { el(id).removeAttribute('open'); aoFechar(); }
+  }
+  function aoFechar() { if (!['entrar', 'perfil', 'confirmar'].some(aberto)) prenderPagina(false); }
+  /* Com um painel aberto, nem os dedos nem a roda do rato levam a página de trás. É no
+     documento, e só enquanto ele está aberto: o que se passa no fundo escurecido, o Chrome
+     só o diz ao <dialog> quando já não se pode impedir. */
+  function prenderPagina(sim) {
+    ['touchmove', 'wheel'].forEach(function (t) { doc[sim ? 'addEventListener' : 'removeEventListener'](t, naoRolar, { passive: false }); });
+  }
+  function naoRolar(e) {
+    var corpo = e.target.closest && e.target.closest('.painel__corpo');
+    if (!e.cancelable || e.ctrlKey || (e.touches && e.touches.length > 1)) return;      /* ampliar com dois dedos continua a dar */
+    if (!corpo || corpo.scrollHeight <= corpo.clientHeight) e.preventDefault();
+  }
+  /* No computador, encostado à direita do botão da conta e por baixo do cabeçalho
+     inteiro: logo a seguir ao botão, cortava a frase dele a meio. Num telemóvel deitado
+     não há altura para isso (só se via uma praia), e começa no cimo do ecrã. */
+  function porNoSitio(d) {
+    var b = el(C.activa() ? 'conta-abrir' : 'conta-entrar').getBoundingClientRect(),
+      cabecalho = el('conta').parentNode.getBoundingClientRect(),
+      cima = Math.max(16, b.bottom + 10, cabecalho.bottom + 8);
+    d.style.setProperty('--cima', Math.round(innerHeight - cima < 380 ? 8 : cima) + 'px');
+    d.style.setProperty('--lado', Math.round(doc.documentElement.clientWidth - b.right) + 'px');
+  }
+  addEventListener('resize', function () {
+    ['entrar', 'perfil'].forEach(function (id) { if (aberto(id)) porNoSitio(el(id)); });
+  });
+
+  [].forEach.call(doc.querySelectorAll('.painel'), function (d) {
+    var x = d.querySelector('.painel__x'), fora = false;
+    /* Com o pedido de apagar a meio não se fecha: é o painel que diz como correu. */
+    function fechar() { if (d.getAttribute('aria-busy') !== 'true') fecharPainel(d.id); }
+    if (x) x.addEventListener('click', fechar);
+    d.addEventListener('cancel', function (e) { if (d.getAttribute('aria-busy') === 'true') e.preventDefault(); });
+    /* Um toque fora cai no próprio <dialog>, porque tudo o que se vê está num filho.
+       Tem de começar e acabar lá: quem seleciona o email e larga o rato fora não
+       quer fechar nada. */
+    d.addEventListener('pointerdown', function (e) { fora = e.target === d; });
+    d.addEventListener('click', function (e) { if (fora && e.target === d) fechar(); });
+    d.addEventListener('close', aoFechar);
+    puxar(d, fechar);
+  });
+  if (!window.HTMLDialogElement) doc.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') ['confirmar', 'perfil', 'entrar'].some(function (id) { var a = aberto(id); fecharPainel(id); return a; });
+  });
+
+  /* A FOLHA DESCE COM O DEDO, como as do telemóvel, quando o que tem dentro está no
+     princípio. */
+  function puxar(d, fechar) {
+    var corpo = d.querySelector('.painel__corpo'), y0, x0, dy, t0, modo;
+    d.addEventListener('touchstart', function (e) {
+      modo = e.touches.length > 1 ? 'nada' : '';
+      y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; t0 = e.timeStamp; dy = 0;
+    }, { passive: true });
+    d.addEventListener('touchmove', function (e) {
+      if (modo === 'nada') return;
+      dy = e.touches[0].clientY - y0;
+      if (!modo) {
+        var dx = Math.abs(e.touches[0].clientX - x0);
+        if (Math.max(Math.abs(dy), dx) <= 4) return;
+        modo = FOLHA.matches && e.target !== d && corpo.scrollTop <= 0 && dy > dx ? 'puxa' : 'nada';
+        if (modo === 'nada') return;
+        d.classList.add('painel--puxa');
+      }
+      if (e.cancelable) e.preventDefault();
+      d.style.setProperty('--desce', Math.max(0, dy) + 'px');
+    }, { passive: false });
+    function largar(e) {
+      if (modo !== 'puxa') return;
+      modo = 'nada';
+      d.classList.remove('painel--puxa');
+      if (e.type === 'touchend' && (dy > 110 || (dy > 24 && dy / (e.timeStamp - t0) > .5))) fechar();
+    }
+    d.addEventListener('touchend', largar);
+    d.addEventListener('touchcancel', largar);
+  }
+
+  /* O contorno do foco é de quem anda com o teclado. O Safari também o punha no que
+     recebe o foco por código a seguir a um clique, e todos no que se abre sozinho ao
+     voltar da Apple: o X ficava com um anel à volta. Até à primeira tecla, é rato ou dedo. */
+  doc.documentElement.classList.add('ponteiro');
+  doc.addEventListener('pointerdown', function () { doc.documentElement.classList.add('ponteiro'); }, true);
+  doc.addEventListener('keydown', function (e) {
+    if (!e.metaKey && !e.ctrlKey && !e.altKey) doc.documentElement.classList.remove('ponteiro');
+  }, true);
+
+  function dizerErro(id, texto) {
+    var e = el(id);
     if (!e) return;
     e.textContent = texto || '';
     e.hidden = !texto;
-    if (texto) el('conta-entrar').open = true;
+  }
+
+  /* -------------------------------------------------------------- entrar */
+
+  on('conta-entrar', 'click', function () {
+    if (this.getAttribute('aria-busy') === 'true') return;
+    dizerErro('entrar-erro', '');
+    abrirPainel('entrar');
+  });
+  /* A que se carregou fica a pulsar até a Apple ou o Google abrirem, e a outra apaga-se. */
+  function botoesEntrar(aEntrar) {
+    [].forEach.call(doc.querySelectorAll('[data-entrar]'), function (b) {
+      b.disabled = !!aEntrar;
+      if (aEntrar && b.getAttribute('data-entrar') === aEntrar) b.setAttribute('aria-busy', 'true');
+      else b.removeAttribute('aria-busy');
+    });
+  }
+  /* A falha da entrada diz-se ao lado dos botões para tentar outra vez. Na linha de
+     estado da procura não durava: a previsão da praia que abre a seguir limpa-a. */
+  function falhaDaEntrada(texto) {
+    if (!el('conta') || C.activa()) return;
+    dizerErro('entrar-erro', texto);
+    abrirPainel('entrar');
   }
   [].forEach.call(doc.querySelectorAll('[data-entrar]'), function (b) {
     b.addEventListener('click', function () {
       var fornecedor = b.getAttribute('data-entrar');
-      falhaDaEntrada('');
-      botoesEntrar(false);
+      dizerErro('entrar-erro', '');
+      botoesEntrar(fornecedor);
       /* Antes de sair da página, guarda a lista que existe agora: é ela que
          volta se a pessoa terminar sessão neste aparelho. */
       F.guardarAntesDeEntrar();
       C.entrar(fornecedor).catch(function (e) {
-        botoesEntrar(true);
+        botoesEntrar(null);
         falhaDaEntrada(e && e.message === 'armazenamento-bloqueado'
-          ? 'O teu browser está a bloquear o armazenamento e sem ele não é possível entrar. Experimenta fora da navegação privada.'
-          : 'Não conseguimos abrir a entrada com ' + (fornecedor === 'apple' ? 'a Apple' : 'o Google') + '. Tenta outra vez.');
+          ? 'Este browser não deixa guardar a entrada. Experimenta fora da navegação privada.'
+          : 'Não conseguimos abrir ' + (fornecedor === 'apple' ? 'a Apple' : 'o Google') + '. Tenta outra vez.');
       });
     });
   });
   /* Quem volta atrás do ecrã do Google ou da Apple recebe a página da cache de
      navegação, com os botões ainda desligados do clique de ida. */
-  window.addEventListener('pageshow', function (e) { if (e.persisted) botoesEntrar(true); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) botoesEntrar(null); });
+
+  /* -------------------------------------------------------------- perfil */
+
+  /* AS PRAIAS DA CONTA, com a estrela para as tirar. A que se tira fica na lista, com a
+     estrela vazia, até o Perfil fechar: quem se enganou volta a tocar-lhe. */
+  var noPerfil = [];
+  var ESTRELA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8Z"/></svg>';
+
+  function contarNoPerfil() {
+    var n = F.lista().length;
+    el('perfil-quantas').textContent = n ? n + ' de ' + F.limite : '';
+  }
+  function desenharPerfil() {
+    var quem = C.quem(), apple = quem.fornecedor === 'apple';
+    porLetra(el('perfil-letra'), quem);
+    el('perfil-email').textContent = nomeDe(quem);
+    el('perfil-com').textContent = quem.email ? 'Entraste com ' + (apple ? 'a Apple' : 'o Google') : '';
+    el('perfil-mais').open = false;
+    praiasNoPerfil();
+  }
+  function praiasNoPerfil() {
+    var apple = C.quem().fornecedor === 'apple';
+    noPerfil = PRAIAS.length ? F.resolver(PRAIAS) : [];
+    el('perfil-lista').hidden = !noPerfil.length;
+    el('perfil-lista').innerHTML = noPerfil.map(function (p) {
+      var nome = curto(p.n), onde = p.c && normalizar(p.c) !== normalizar(nome) ? p.c : '';
+      return '<li><button class="perfil__praia" type="button" aria-label="' + esc(p.n + (onde ? ', ' + onde : '')) + '"><b>' + esc(nome) + '</b>' +
+        (onde ? '<span>' + esc(onde) + '</span>' : '') + '</button><button class="perfil__estrela" type="button" aria-pressed="true" aria-label="Guardar ' +
+        esc(p.n) + ' nas tuas praias">' + ESTRELA + '</button></li>';
+    }).join('');
+    /* Uma conta vazia pode ser a conta errada: o mesmo email na Apple e no Google são
+       duas contas, cada uma com as suas praias, e é aqui que se dá por isso. */
+    el('perfil-vazio').hidden = !!F.lista().length;
+    el('perfil-vazio').innerHTML = 'Toca na estrela de uma praia para a teres aqui.<span>Costumas entrar com ' + (apple ? 'o Google' : 'a Apple') +
+      '? É outra conta: termina sessão e entra com ' + (apple ? 'ele' : 'ela') + '.</span>';
+    contarNoPerfil();
+  }
+
+  on('conta-abrir', 'click', function () {
+    if (!C.activa()) return;
+    desenharPerfil();
+    abrirPainel('perfil');
+  });
+  on('perfil-lista', 'click', function (e) {
+    var b = e.target.closest('button'), p = b && noPerfil[[].indexOf.call(this.children, b.parentNode)];
+    if (!p) return;
+    if (b.className === 'perfil__praia') { fecharPainel('perfil'); escolher(p); return; }
+    b.setAttribute('aria-pressed', F.alternar(p) === 'marcada' ? 'true' : 'false');
+    contarNoPerfil();
+  });
+  /* O que se abre em «Definições da conta» nasce por baixo do que se vê. */
+  on('perfil-mais', 'toggle', function () {
+    var corpo = el('perfil').querySelector('.painel__corpo');
+    if (this.open) corpo.scrollTop = corpo.scrollHeight;
+  });
 
   /* Depois de terminar sessão, o aparelho não pode ficar com as praias da
      conta: num computador partilhado, a pessoa seguinte carregava-as para a
-     conta dela sem nunca as ter marcado. */
-  function fecharSessao(msg) {
-    F.reporDeAntesDeEntrar();
+     conta dela sem nunca as ter marcado. Quem APAGA a conta fica com elas: foi o
+     que se lhe prometeu, e já não há mais sítio nenhum onde estejam. */
+  function fecharSessao(msg, apagada) {
+    if (apagada) F.esquecerDeAntesDeEntrar(); else F.reporDeAntesDeEntrar();
     desenharConta();
     desenharEstrela();
     desenharFavoritos();
     notasDosFavoritos();
     estado.textContent = msg;
-    var alvo = C.disponivel() ? el('conta-entrar').querySelector('summary') : el('procura');
-    if (alvo) alvo.focus();
+    (C.disponivel() ? el('conta-entrar') : el('procura')).focus({ preventScroll: true });
   }
 
   on('conta-sair', 'click', function () {
-    C.sair().then(function () { fecharSessao('Sessão terminada.'); });
+    var tinha = F.lista().length;
+    /* Sem esperar pelo servidor: com pouca rede, as praias ficavam à vista até ele responder. */
+    C.sair();
+    fecharSessao('Sessão terminada.' + (tinha ? ' As tuas praias continuam na conta.' : ''));
   });
 
-  /* ------------------------------------------------------------- perfil */
-
-  /* Quem abriu o painel, para lhe devolver o foco ao fechar: um `<dialog>`
-     devolve-o sozinho, mas só quando é ele a fechar-se — e aqui há dois
-     encadeados, e um deles termina com a sessão fechada e o avatar já
-     desaparecido do ecrã. */
-  var focoAntesDoPainel = null;
-
-  function abrirPainel(id) {
-    var d = el(id);
-    focoAntesDoPainel = doc.activeElement;
-    if (typeof d.showModal === 'function') d.showModal();
-    else d.setAttribute('open', '');          /* sem <dialog>: fica inline, mas abre */
-  }
-  function fecharPainel(id) {
-    var d = el(id);
-    if (typeof d.close === 'function' && d.open) d.close();
-    else d.removeAttribute('open');
-  }
-
-  function desenharPerfil() {
-    var quem = C.quem();
-    if (!quem) return;
-    var nome = nomeDe(quem);
-    el('perfil-nome').textContent = nome;
-    el('perfil-email').textContent = quem.email && quem.email !== nome ? quem.email : '';
-    el('perfil-como').textContent = quem.fornecedor === 'apple' ? 'com esta conta da Apple'
-      : quem.fornecedor === 'google' ? 'com esta conta do Google' : 'com esta conta';
-    var n = F.lista().length;
-    el('perfil-quantas').textContent = n === 0 ? 'Nenhuma praia guardada'
-      : (n === 1 ? '1 praia guardada' : n + ' praias guardadas');
-  }
-
-  on('conta-perfil', 'click', function () {
-    /* Este botão fica escondido com o menu: quem devolve o foco ao fechar precisa de
-       um que continue à vista. */
-    el('conta-menu').querySelector('summary').focus({ preventScroll: true });
-    el('conta-menu').open = false;
-    desenharPerfil();
-    abrirPainel('perfil');
-  });
-  on('perfil-fechar', 'click', function () { fecharPainel('perfil'); });
-  /* Clicar fora, no backdrop: o clique cai no próprio <dialog>, porque o corpo
-     está num filho. Sem isto só se fechava pelo X ou pelo Escape. */
-  on('perfil', 'click', function (e) {
-    if (e.target === this) fecharPainel('perfil');
-  });
-  on('perfil', 'close', function () {
-    if (focoAntesDoPainel && doc.contains(focoAntesDoPainel)) focoAntesDoPainel.focus();
-  });
-
-  /* Apagar é irreversível, e o texto tem de dizer o que apaga mesmo — a versão
-     anterior falava só das praias e a operação apaga a conta inteira. A
+  /* Apagar é irreversível, e o texto diz o que se perde e o que fica. A
      confirmação é um painel e não o `confirm()` do browser: o nativo aparece
      desenraizado da página, no telemóvel dá-se-lhe «OK» sem ler, e em algumas
      situações o browser simplesmente não o mostra. */
   on('conta-apagar', 'click', function () {
+    var n = F.lista().length;
+    el('confirmar-texto').textContent = !n ? 'A conta é apagada para sempre.'
+      : n === 1 ? 'A conta e a praia guardada nela são apagadas para sempre. Neste aparelho, a praia fica.'
+      : 'A conta e as ' + n + ' praias guardadas nela são apagadas para sempre. Neste aparelho, as praias ficam.';
+    dizerErro('confirmar-erro', '');
     abrirPainel('confirmar');
   });
   on('confirmar-nao', 'click', function () { fecharPainel('confirmar'); });
-  on('confirmar', 'click', function (e) {
-    if (e.target === this) fecharPainel('confirmar');
-  });
-
   on('confirmar-sim', 'click', function () {
-    var b = this, nao = el('confirmar-nao'), texto = el('confirmar-texto');
-    b.disabled = nao.disabled = true;
-    b.textContent = 'A apagar…';
+    var b = this, d = el('confirmar');
+    function aMeio(sim) {
+      d.setAttribute('aria-busy', sim ? 'true' : 'false');
+      b.disabled = el('confirmar-nao').disabled = sim;
+      b.textContent = sim ? 'A apagar…' : 'Apagar para sempre';
+    }
+    dizerErro('confirmar-erro', '');
+    aMeio(true);
     C.apagarConta().then(function () {
+      aMeio(false);
       fecharPainel('confirmar');
-      fecharPainel('perfil');
-      fecharSessao('Conta apagada.');
-    }).catch(function () {
-      /* A falha fica dentro do painel: um `alert()` por cima de um diálogo é
-         um empilhamento que ninguém percebe, e o painel é onde a pessoa está. */
-      texto.textContent = 'Não conseguimos apagar agora. Tenta outra vez daqui a pouco.';
-    }).then(function () {
-      b.disabled = nao.disabled = false;
-      b.textContent = 'Apagar para sempre';
-    });
-  });
-
-  /* Um <details> não fecha sozinho: sem isto o menu da conta ficava aberto por
-     cima da página até se voltar a carregar no avatar. */
-  doc.addEventListener('click', function (e) {
-    if (!e.target.closest('#conta')) fecharMenusDaConta();
-  });
-  /* Os dois <details> da conta (o «Entrar» e o menu de quem entrou) fecham-se
-     da mesma maneira: clique fora, Tab para fora e Escape. */
-  function fecharMenusDaConta() {
-    ['conta-menu', 'conta-entrar'].forEach(function (id) { var m = el(id); if (m) m.open = false; });
-  }
-  /* Idem para o menu da conta: sair dele com Tab deixava-o aberto por cima da
-     página, com o foco a andar por baixo. */
-  doc.addEventListener('focusout', function (e) {
-    if (!e.target.closest || !e.target.closest('#conta')) return;
-    var vai = e.relatedTarget;
-    if (vai && vai.closest && vai.closest('#conta')) return;
-    fecharMenusDaConta();
-  });
-  doc.addEventListener('keydown', function (e) {
-    if (e.key !== 'Escape') return;
-    ['conta-menu', 'conta-entrar'].forEach(function (id) {
-      var m = el(id);
-      if (!m || !m.open) return;
-      m.open = false;
-      m.querySelector('summary').focus();
+      fecharSessao('Conta apagada.' + (F.lista().length ? ' As praias ficaram neste aparelho.' : ''), true);
+    }, function () {
+      aMeio(false);
+      /* A falha fica dentro do painel, que é onde a pessoa está. */
+      if (C.activa()) {
+        dizerErro('confirmar-erro', 'Não conseguimos apagar a conta. Tenta outra vez daqui a pouco.');
+        b.focus();
+        return;
+      }
+      fecharPainel('confirmar');
+      falhaDaEntrada('A tua sessão já tinha terminado, e a conta não foi apagada. Entra outra vez para a apagares.');
     });
   });
 
@@ -2660,7 +2766,11 @@
     /* Primeiro cumprem-se as operações que ficaram por fazer da última vez —
        sobretudo as remoções, senão a praia que a pessoa tirou reaparece. Só
        depois se lê a conta, que a esta altura já está certa. */
+    var deQuem = C.quem().id;
     return C.drenar().then(function () { return C.lerNuvem(); }).then(function (naConta) {
+      /* Terminou a sessão enquanto a conta respondia: as praias dela já não são
+         para este aparelho, que pode ser de outra pessoa. */
+      if (!C.activa() || C.quem().id !== deQuem) return null;
       naConta = naConta || [];
       /* O que ainda estiver por apagar não pode voltar a entrar pela fusão. */
       var porApagar = {};
@@ -2696,7 +2806,7 @@
 
       if (r.deixados.length) {
         avisar('Tens mais de ' + F.limite + ' praias entre este aparelho e a tua conta. '
-             + 'Ficaram de fora as ' + r.deixados.length + ' mais antigas.');
+             + (r.deixados.length === 1 ? 'Ficou de fora a mais antiga.' : 'Ficaram de fora as ' + r.deixados.length + ' mais antigas.'));
       }
 
       /* Sobe o que só existia aqui, sem passar do limite do lado de lá. */
@@ -2719,6 +2829,8 @@
   F.aoMudar(function (itens, mudanca) {
     desenharEstrela();
     desenharFavoritos();
+    /* A lista mudou por fora com o Perfil aberto: a conta respondeu, ou foi outro separador. */
+    if (!mudanca && C.activa() && aberto('perfil')) praiasNoPerfil();
     if (!mudanca || !C.activa()) return;
     var p = mudanca.tipo === 'marcada'
       ? C.juntarNuvem([{ id: mudanca.id, n: mudanca.n }])
@@ -2804,15 +2916,17 @@
      nada, e estava presa ao mesmo .then: se o praias.json falhasse — deploy a
      meio, cache a devolver 404 em HTML, rede fraca — o token expirava sem ser
      trocado e a entrada falhava por uma razão sem relação nenhuma. */
-  var regresso = C.tratarRegresso()
-    .catch(function (e) {
-      /* Desistir no ecrã do Google ou da Apple não pede mensagem nenhuma. */
-      if (!e || e.message !== 'cancelado') {
-        falhaDaEntrada('Não conseguimos concluir a entrada. Tenta outra vez.');
-      }
-      return null;
-    })
-    .then(function () { desenharConta(); });
+  /* Enquanto a troca não acaba, o botão di-lo: a página voltava com «Entrar», como se nada tivesse acontecido. */
+  if (el('conta') && C.disponivel() && /[#&]id_token=/.test(location.hash)) {
+    el('conta-entrar').textContent = 'A entrar…';
+    el('conta-entrar').setAttribute('aria-busy', 'true');
+    el('conta-entrar').hidden = false;
+  }
+  var regresso = C.tratarRegresso().then(desenharConta, function (e) {
+    desenharConta();
+    /* Desistir no ecrã do Google ou da Apple não pede mensagem nenhuma. */
+    if (!e || e.message !== 'cancelado') falhaDaEntrada('Não conseguimos concluir a entrada. Tenta outra vez.');
+  });
 
   /* Os dias aparecem logo: só dependem do relógio. */
   desenharDias();
@@ -2859,6 +2973,7 @@
       PRAIAS = d;
       avisarProntas();
       desenharFavoritos();
+      if (C.activa() && aberto('perfil')) praiasNoPerfil();     /* aberto antes de a lista chegar */
 
       /* As notas de todas. O cartão que abriu sem elas fica com as suas, que são
          mais frescas; tudo o resto pinta-se. */

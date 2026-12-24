@@ -241,11 +241,12 @@ button.conta__letra { cursor: pointer; }
 .painel::backdrop { background: linear-gradient(transparent, rgba(6, 22, 32, .45) 8rem); }
 .painel--solto { box-shadow: 0 0 0 200vmax rgba(6, 22, 32, .45); }   /* sem showModal(): escurece ele o que está à volta */
 .painel__corpo {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 3.5rem;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 4rem;
   display: flex; flex-direction: column; padding: 2rem 1.25rem .5rem;
-  /* o que rola desfaz-se antes da pega, em cima, e antes do rebordo; sem rolar, ali só há folga */
-  -webkit-mask-image: linear-gradient(transparent .6rem, #000 2rem, #000 calc(100% - .75rem), transparent);
-  mask-image: linear-gradient(transparent .6rem, #000 2rem, #000 calc(100% - .75rem), transparent);
+  /* O que rola desfaz-se antes do rebordo e, em cima, antes do X; sem rolar, ali só há folga. O --rolou é o
+     que já rolou, até 28 px (app.js): o princípio desfaz-se à medida que sobe, e não de uma vez. */
+  --desfaz: linear-gradient(transparent calc(.6rem + var(--rolou, 0px) * 1.4), #000 calc(2rem + var(--rolou, 0px)), #000 calc(100% - .75rem), transparent);
+  -webkit-mask-image: var(--desfaz); mask-image: var(--desfaz);
 }
 .painel__corpo > * { flex: none; }
 .painel__rebordo { position: absolute; z-index: 2; right: 0; bottom: 0; left: 0; height: max(.75rem, env(safe-area-inset-bottom, 0px)); background: var(--carta); }

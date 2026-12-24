@@ -1798,6 +1798,21 @@ def _():
     parado(c)
     d = c.js("[document.getElementById('perfil').open, document.documentElement.classList.contains('ponteiro'), getComputedStyle(document.activeElement).outlineStyle]")
     ver(d == [True, True, 'none'], 'com o rato, o painel abre sem contornos à volta dos botões', 'com o rato: aberto, marcado como rato, contorno = %s' % d)
+    # O X tem a cor da caixa das praias: ao rolar, o que passa por trás dele já se desfez. Ao reabrir, a letra do
+    # cimo está inteira outra vez.
+    cimo = """(function(p){ var k = p.querySelector('.painel__corpo'), m = getComputedStyle(k); m = (m.maskImage || m.webkitMaskImage).match(/([\\d.]+)px/g).map(parseFloat), t = k.getBoundingClientRect().top;
+      return {some: t + m[0], cheio: t + m[1], x: p.querySelector('.painel__x').getBoundingClientRect().bottom - 5, letra: document.getElementById('perfil-letra').getBoundingClientRect().top}; })(document.getElementById('perfil'))"""
+    e0 = c.js(cimo)
+    c.js("document.querySelector('#perfil .painel__corpo').scrollTop = 200")
+    esperar(c, "document.querySelector('#perfil .painel__corpo').style.getPropertyValue('--rolou') === '28px'", 2)
+    e1 = c.js(cimo)
+    tecla(c, 'Escape')
+    esperar(c, "!document.getElementById('perfil').open", 3)
+    clicar(c, '#conta-abrir')
+    parado(c)
+    e2 = c.js(cimo)
+    ver(all(e['cheio'] <= e['letra'] + .5 for e in (e0, e2)) and e1['some'] >= e1['x'] - .5, 'ao rolar, as praias desfazem-se antes do X; no princípio e ao reabrir, o cimo está inteiro',
+        'o cimo do Perfil parado, rolado e reaberto: %s' % [e0, e1, e2])
 
 
 def arrastar(c, x, y, dy, passos=8, ms=16):
